@@ -33,21 +33,31 @@ test('@full shares a single Birmingham Cavern lineup across both views, with ind
         });
     });
     await login(page, { username: 'Birmingham Cavern' });
-    await expect(page.getByText('Afternoon set', { exact: false })).toBeVisible();
+    const left = page.locator('#left-sidebar');
+    const docs = left.getByRole('button', { exact: true, name: documentsTitle });
+    const music = left.getByRole('button', { exact: true, name: musicTitle });
+    const album = left.getByRole('link', { name: /^Automation Album\b/ });
+    await expect(left.getByText('Afternoon set', { exact: false })).toBeVisible();
     await navigateTo(page, '/library/songs');
     await getSongCell(page, 'Automation Track 1').dblclick();
     await page.getByRole('button', { name: 'View queue' }).click();
     const right = page.locator('#sidebar-queue');
-    const docs = right.getByRole('button', { exact: true, name: documentsTitle });
-    const music = right.getByRole('button', { exact: true, name: musicTitle });
+    await expect(right).toBeVisible();
+    await expect(right.getByRole('button', { name: documentsTitle })).toHaveCount(0);
+    await expect(right.getByRole('button', { name: musicTitle })).toHaveCount(0);
+    await expect(docs).toBeVisible();
+    await expect(music).toBeVisible();
+    await expect(album).toBeVisible();
+    expect((await docs.boundingBox()).y).toBeGreaterThan((await album.boundingBox()).y);
+    expect((await music.boundingBox()).y).toBeGreaterThan((await docs.boundingBox()).y);
     await docs.click();
-    await expect(right.getByRole('button', { name: 'DJ Briefing' })).toBeHidden();
-    await expect(right.getByText('Afternoon set', { exact: false })).toBeVisible();
+    await expect(left.getByRole('button', { name: 'DJ Briefing' })).toBeHidden();
+    await expect(left.getByText('Afternoon set', { exact: false })).toBeVisible();
     await music.focus();
     await page.keyboard.press('Enter');
     await expect(music).toHaveAttribute('aria-expanded', 'false');
     await docs.click();
-    await expect(right.getByRole('button', { name: 'DJ Briefing' })).toBeVisible();
+    await expect(left.getByRole('button', { name: 'DJ Briefing' })).toBeVisible();
     await page.getByRole('link', { exact: true, name: 'Live music' }).click();
     const table = page.getByRole('table', { name: musicTitle });
     await expect(table).toContainText('14:00');
@@ -56,8 +66,8 @@ test('@full shares a single Birmingham Cavern lineup across both views, with ind
     await page.getByRole('button', { name: 'Refresh lineup' }).click();
     await expect(table).toContainText(name);
     await music.click();
-    await expect(right.getByText(name, { exact: false })).toBeVisible();
-    await expect(right.getByRole('combobox')).toHaveCount(0);
+    await expect(left.getByText(name, { exact: false })).toBeVisible();
+    await expect(left.getByRole('combobox', { name: 'Choose venue' })).toHaveCount(0);
     await expect(
         page.locator('.media-player').getByRole('button', { exact: true, name: 'Pause' }),
     ).toBeVisible();
