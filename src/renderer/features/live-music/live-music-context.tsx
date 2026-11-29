@@ -5,7 +5,7 @@ import {
     accountVenue,
     fetchLineup,
     readSavedLineup,
-    Show,
+    SavedLineup,
     Venue,
     venueDay,
     venueNames,
@@ -20,9 +20,9 @@ type Lineup = {
     choose: (venue: Venue) => void;
     date: string;
     failed: boolean;
+    lineup?: SavedLineup;
     loading: boolean;
     refresh: () => void;
-    shows?: Show[];
     venue?: Venue;
 };
 const LineupContext = createContext<Lineup | null>(null);
@@ -72,20 +72,20 @@ function VenueLineup({
             document.removeEventListener('visibilitychange', update);
         };
     }, []);
-    const lineup = useQuery<{ failed: boolean; shows?: Show[] }>({
+    const query = useQuery<{ failed: boolean; lineup?: SavedLineup }>({
         enabled: Boolean(venue),
         initialData: () => {
-            const shows = venue && readSavedLineup(venue, day.date);
-            return shows ? { failed: false, shows } : undefined;
+            const lineup = venue && readSavedLineup(venue, day.date);
+            return lineup ? { failed: false, lineup } : undefined;
         },
         networkMode: 'always',
         queryFn: async ({ signal }) => {
             try {
-                return { failed: false, shows: await fetchLineup(venue!, day, signal) };
+                return { failed: false, lineup: await fetchLineup(venue!, day, signal) };
             } catch (error) {
                 if (signal.aborted) throw error;
                 logger.warn('Could not refresh GigPig lineup', { error: String(error), venue });
-                return { failed: true, shows: readSavedLineup(venue!, day.date) };
+                return { failed: true, lineup: readSavedLineup(venue!, day.date) };
             }
         },
         queryKey: ['gigpig', venue, day.date],
@@ -101,12 +101,12 @@ function VenueLineup({
                 canChoose,
                 choose,
                 date: day.date,
-                failed: Boolean(lineup.data?.failed),
-                loading: lineup.isFetching,
+                failed: Boolean(query.data?.failed),
+                lineup: query.data?.lineup,
+                loading: query.isFetching,
                 refresh: () => {
-                    if (venue) void lineup.refetch({ cancelRefetch: false });
+                    if (venue) void query.refetch({ cancelRefetch: false });
                 },
-                shows: lineup.data?.shows,
                 venue,
             }}
         >

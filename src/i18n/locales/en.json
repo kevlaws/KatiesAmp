@@ -787,7 +787,13 @@
         "liveMusic": {
             "artist": "Artist",
             "choose": "Choose venue",
+            "dates": {
+                "choose": "Choose date…",
+                "today": "Today",
+                "tomorrow": "Tomorrow"
+            },
             "empty": "No live music listed for this day.",
+            "emptyForDate": "No live music listed for {{venue}} on {{date}}.",
             "loading": "Loading lineup…",
             "nav": "Live music",
             "refresh": "Refresh lineup",
