@@ -243,8 +243,8 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
     }, []);
 
     useEffect(() => {
-        if (!isLoading)
-            return registerVenueOutput({ pause: pauseBothPlayers, setGain: setVenueSwitchGain });
+        if (isLoading) return;
+        return registerVenueOutput({ pause: pauseBothPlayers, setGain: setVenueSwitchGain });
     }, [isLoading, pauseBothPlayers]);
 
     const mediaErrorLabel = (code: number | undefined) => {

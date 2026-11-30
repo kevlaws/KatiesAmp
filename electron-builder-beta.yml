@@ -29,6 +29,6 @@ npmRebuild: false
 publish:
     provider: github
     owner: kevlaws
-    repo: feishin
+    repo: KatiesAmp
     channel: beta
     releaseType: draft
