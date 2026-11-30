@@ -175,7 +175,7 @@ test('@full a local pause cancels a fading switch and a fresh switch from pause 
                 ),
             before,
         );
-        await bar.getByRole('button', { name: 'Pause', exact: true }).click();
+        await bar.getByRole('button', { exact: true, name: 'Pause' }).click();
         await monitor.confirmed('failed');
         await expect(bar.getByText('Automation Track 6', { exact: true })).toBeVisible();
         await monitor.change('now', 'playlist', 'paused');
