@@ -20,7 +20,7 @@ async function localMonitor({ deviceId }) {
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     return {
-        async change(timing, kind, playback = 'playing', collection) {
+        async change(timing, kind, playback = 'playing', collection, remainingMs = 15000) {
             await expect.poll(() => current?.playback).toBe(playback);
             if (collection) await expect.poll(() => current?.collection).toBe(collection);
             pending = {
@@ -28,7 +28,7 @@ async function localMonitor({ deviceId }) {
                 id: 'switch-' + timing,
                 kind,
                 name: 'Automation ' + (kind === 'playlist' ? 'Playlist' : 'Album'),
-                remainingMs: 15000,
+                remainingMs,
                 target: kind + '-1',
                 timing,
             };
@@ -90,39 +90,32 @@ test('@full changes the venue playlist after this track and immediately', async 
         await expect(bar.locator('.song-album')).toContainText('Automation Playlist');
         await expect.poll(() => activeVolume(page, 'song-3')).toBeGreaterThan(0);
         const before = await activeVolume(page, 'song-3');
-        await page.evaluate(() => {
-            const analyser = window.__katiesAmpAudioAutomation.dsp.outputAnalyser;
-            const samples = new Float32Array(analyser.fftSize);
-            const levels = [];
-            const timer = setInterval(() => {
-                const audio = [...document.querySelectorAll('audio')].find(
-                    (item) => !item.paused && item.currentSrc.includes('/song-3/'),
-                );
-                if (!audio) return;
-                analyser.getFloatTimeDomainData(samples);
-                const rms = Math.sqrt(
-                    samples.reduce((sum, value) => sum + value * value, 0) / samples.length,
-                );
-                levels.push({ rms, volume: audio.volume });
-            }, 40);
-            window.finishVenueFadeProbe = () => {
-                clearInterval(timer);
-                return levels;
-            };
-        });
+        await startFadeProbe(page, 'song-3', 'song-1');
         await monitor.change('now', 'album', 'playing', 'Automation Playlist');
         await monitor.confirmed('playing');
-        await expect(bar.getByText('Automation Track 1', { exact: true })).toBeVisible();
+        await expect(bar.getByText('Automation Track 1', { exact: true })).toBeVisible({
+            timeout: 26000,
+        });
         await expect(bar.locator('.song-album')).toContainText('Automation Album');
         const levels = await page.evaluate(() => window.finishVenueFadeProbe());
-        const baseline = levels.findLast(({ volume }) => volume >= before * 0.99)?.rms;
-        expect(baseline).toBeGreaterThan(0);
-        const middle = levels.findIndex(
-            ({ rms, volume }) =>
-                volume < before * 0.8 && rms < baseline * 0.8 && rms > baseline * 0.25,
-        );
-        expect(middle).toBeGreaterThanOrEqual(0);
-        expect(levels.slice(middle + 1).some(({ rms }) => rms < baseline * 0.2)).toBe(true);
+        const overlap = levels.filter(({ incoming, outgoing }) => incoming > 0 && outgoing > 0);
+        expect(overlap.at(-1)?.elapsed).toBeGreaterThan(20);
+        expect(overlap.at(-1)?.elapsed).toBeLessThan(22);
+        // The default equal-power curve gives each deck half its element volume at midpoint
+        // after the player's logarithmic volume conversion.
+        const middle = overlap.find(({ elapsed }) => elapsed >= 10.5);
+        expect(middle?.incoming / before).toBeCloseTo(0.5, 1);
+        expect(middle?.outgoing / before).toBeCloseTo(0.5, 1);
+        expect(levels.every(({ incoming, outgoing }) => incoming > 0 || outgoing > 0)).toBe(true);
+        expect(levels.every(({ rms }) => rms > 0)).toBe(true);
+        expect(
+            await page.evaluate(
+                () =>
+                    [...document.querySelectorAll('audio')].find(
+                        (audio) => !audio.paused && audio.currentSrc.includes('/song-1/'),
+                    )?.currentTime,
+            ),
+        ).toBeGreaterThan(20);
         await expect.poll(() => activeVolume(page, 'song-1')).toBeCloseTo(before, 3);
     } finally {
         await monitor.close();
@@ -142,6 +135,172 @@ function activeVolume(page, songId) {
     );
 }
 
+async function pairLocalMonitor(electronApp, page, player) {
+    const deviceId = await page.evaluate(
+        () => JSON.parse(localStorage.getItem('store_authentication')).state.deviceId,
+    );
+    await page.evaluate(async (settings) => {
+        const database = await new Promise((resolve, reject) => {
+            const request = indexedDB.open('keyval-store');
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        try {
+            await new Promise((resolve, reject) => {
+                const tx = database.transaction('keyval', 'readwrite');
+                tx.objectStore('keyval').put(
+                    JSON.stringify({ state: { player: settings }, version: 3 }),
+                    'player-store',
+                );
+                tx.oncomplete = resolve;
+                tx.onerror = () => reject(tx.error);
+            });
+        } finally {
+            database.close();
+        }
+    }, player);
+    const profile = await electronApp.evaluate(({ app }) => app.getPath('userData'));
+    const monitor = await localMonitor({ deviceId });
+    try {
+        await writeFile(join(profile, 'venue-monitor.json'), JSON.stringify(monitor.pairing));
+        await page.reload();
+        await navigateTo(page, '/library/album-artists/artist-1');
+        await getSongCell(page, 'Automation Track 6').dblclick();
+        await expect.poll(() => activeVolume(page, 'song-6')).toBeGreaterThan(0);
+        return monitor;
+    } catch (error) {
+        await monitor.close();
+        throw error;
+    }
+}
+
+function startFadeProbe(page, outgoingId, incomingId) {
+    return page.evaluate(
+        ([from, to]) => {
+            const analyser = window.__katiesAmpAudioAutomation.dsp.outputAnalyser;
+            const samples = new Float32Array(analyser.fftSize);
+            const levels = [];
+            const timer = setInterval(() => {
+                const slots = [...document.querySelectorAll('audio')].filter(
+                    (audio) => !audio.paused,
+                );
+                const outgoing = slots.find((audio) => audio.currentSrc.includes('/' + from + '/'));
+                const incoming = slots.find((audio) => audio.currentSrc.includes('/' + to + '/'));
+                analyser.getFloatTimeDomainData(samples);
+                levels.push({
+                    elapsed: incoming?.currentTime ?? 0,
+                    incoming: incoming?.volume ?? 0,
+                    outgoing: outgoing?.volume ?? 0,
+                    rms: Math.sqrt(
+                        samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length,
+                    ),
+                });
+            }, 20);
+            window.finishVenueFadeProbe = () => {
+                clearInterval(timer);
+                return levels;
+            };
+        },
+        [outgoingId, incomingId],
+    );
+}
+
+for (const mode of ['crossfade', 'gapless']) {
+    test(
+        '@full Switch now waits for the new source and honours ' + mode + ' mode',
+        async ({ electronApp, mockJellyfin, page }) => {
+            mockJellyfin.setSongDuration('song-6', 60);
+            mockJellyfin.setSongDuration('song-3', 60);
+            mockJellyfin.setPlaylistSongIds(['song-3', 'song-4']);
+            await login(page);
+            const monitor = await pairLocalMonitor(electronApp, page, {
+                crossfadeDuration: 3,
+                crossfadeStyle: 'linear',
+                transitionType: mode,
+            });
+            const before = await activeVolume(page, 'song-6');
+            let release,
+                requested = false;
+            const gate = new Promise((resolve) => {
+                release = resolve;
+            });
+            await page.route(
+                /\/(audio|items)\/song-3\/(stream|universal|download)/i,
+                async (route) => {
+                    requested = true;
+                    await gate;
+                    await route.continue();
+                },
+            );
+            try {
+                await monitor.change('now', 'playlist');
+                await expect.poll(() => requested).toBe(true);
+                const position = () =>
+                    page.evaluate(
+                        () =>
+                            [...document.querySelectorAll('audio')].find(
+                                (audio) => !audio.paused && audio.currentSrc.includes('/song-6/'),
+                            )?.currentTime ?? 0,
+                    );
+                const start = await position();
+                await expect.poll(position).toBeGreaterThan(start + 1);
+                expect(await activeVolume(page, 'song-6')).toBeCloseTo(before, 4);
+                await startFadeProbe(page, 'song-6', 'song-3');
+                release();
+                await monitor.confirmed('playing');
+                await expect(
+                    page.locator('.media-player').getByText('Automation Track 3', { exact: true }),
+                ).toBeVisible();
+                const levels = await page.evaluate(() => window.finishVenueFadeProbe());
+                expect(levels.every(({ incoming, outgoing }) => incoming > 0 || outgoing > 0)).toBe(
+                    true,
+                );
+                const overlap = levels.filter(
+                    ({ incoming, outgoing }) => incoming > 0 && outgoing > 0,
+                );
+                if (mode === 'crossfade') {
+                    expect(overlap.at(-1)?.elapsed).toBeGreaterThan(2.8);
+                    expect(overlap.at(-1)?.elapsed).toBeLessThan(3.2);
+                    const middle = overlap.find(({ elapsed }) => elapsed >= 1.5);
+                    expect(middle?.incoming / before).toBeCloseTo(0.25, 1);
+                    expect(middle?.outgoing / before).toBeCloseTo(0.25, 1);
+                } else {
+                    expect(overlap.at(-1)?.elapsed ?? 0).toBeLessThan(0.15);
+                }
+            } finally {
+                release();
+                await monitor.close();
+            }
+        },
+    );
+}
+
+test('@full an unavailable incoming track leaves the current playlist playing', async ({
+    electronApp,
+    mockJellyfin,
+    page,
+}) => {
+    mockJellyfin.setSongDuration('song-6', 60);
+    mockJellyfin.setPlaylistSongIds(['song-3']);
+    await login(page);
+    const monitor = await pairLocalMonitor(electronApp, page, { crossfadeDuration: 3 });
+    try {
+        const before = await activeVolume(page, 'song-6');
+        await page.route(/\/(audio|items)\/song-3\/(stream|universal|download)/i, (route) =>
+            route.abort(),
+        );
+        await monitor.change('now', 'playlist', 'playing', undefined, 4500);
+        await monitor.confirmed('failed');
+        await expect(
+            page.locator('.media-player').getByText('Automation Track 6', { exact: true }),
+        ).toBeVisible();
+        expect(await activeVolume(page, 'song-6')).toBeCloseTo(before, 4);
+        expect(await activeVolume(page, 'song-3')).toBe(0);
+    } finally {
+        await monitor.close();
+    }
+});
+
 test('@full a local pause cancels a fading switch and a fresh switch from pause starts playback', async ({
     electronApp,
     mockJellyfin,
@@ -151,18 +310,9 @@ test('@full a local pause cancels a fading switch and a fresh switch from pause 
     mockJellyfin.setSongDuration('song-3', 60);
     mockJellyfin.setPlaylistSongIds(['song-3', 'song-4']);
     await login(page);
-    const deviceId = await page.evaluate(
-        () => JSON.parse(localStorage.getItem('store_authentication')).state.deviceId,
-    );
-    const monitor = await localMonitor({ deviceId });
+    const monitor = await pairLocalMonitor(electronApp, page, { crossfadeDuration: 6 });
     try {
-        const profile = await electronApp.evaluate(({ app }) => app.getPath('userData'));
-        await writeFile(join(profile, 'venue-monitor.json'), JSON.stringify(monitor.pairing));
-        await page.reload();
-        await navigateTo(page, '/library/album-artists/artist-1');
-        await getSongCell(page, 'Automation Track 6').dblclick();
         const bar = page.locator('.media-player');
-        await expect.poll(() => activeVolume(page, 'song-6')).toBeGreaterThan(0);
         const before = await activeVolume(page, 'song-6');
         await monitor.change('now', 'playlist');
         await page.waitForFunction(

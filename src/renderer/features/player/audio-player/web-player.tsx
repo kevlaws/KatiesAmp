@@ -27,6 +27,10 @@ import {
     resolveManualCrossfadeDuration,
 } from '/@/renderer/features/player/audio-player/utils/crossfade-transition';
 import {
+    registerVenueHandoff,
+    type VenueHandoff,
+} from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
+import {
     calculateReplayGainMultiplier,
     getReplayGainMode,
 } from '/@/renderer/features/player/audio-player/utils/volume-leveling';
@@ -57,7 +61,11 @@ const MANUAL_CROSSFADE_END_PADDING_SECONDS = 0.25;
 export function WebPlayer() {
     const playerRef = useRef<null | WebPlayerEngineHandle>(null);
     const { t } = useTranslation();
-    const { num, player1, player2, status } = usePlayerData();
+    const { num, player1: queued1, player2: queued2, status } = usePlayerData();
+    const venueRef = useRef<null | VenueHandoff>(null);
+    const [venueHandoff, setVenueHandoff] = useState<null | VenueHandoff>(null);
+    const player1 = num === 2 && venueHandoff ? venueHandoff.song : queued1;
+    const player2 = num === 1 && venueHandoff ? venueHandoff.song : queued2;
     const repeat = usePlayerRepeat();
     const repeatOneProgressRef = useRef({ player1: 0, player2: 0 });
     const { finishFadeToNext, mediaAutoNext, mediaPause, prepareQueueRefill, setTimestamp } =
@@ -195,6 +203,7 @@ export function WebPlayer() {
 
             setTimestamp(e.playedSeconds);
 
+            if (venueRef.current) return;
             if (repeat === PlayerRepeat.ONE) {
                 handleRepeatOne(1, e.playedSeconds, getDuration(playerRef.current.player1().ref));
                 return;
@@ -267,6 +276,7 @@ export function WebPlayer() {
 
             setTimestamp(e.playedSeconds);
 
+            if (venueRef.current) return;
             if (repeat === PlayerRepeat.ONE) {
                 handleRepeatOne(2, e.playedSeconds, getDuration(playerRef.current.player2().ref));
                 return;
@@ -327,8 +337,14 @@ export function WebPlayer() {
     );
 
     const cancelManualCrossfade = useCallback(() => {
-        if (!manualCrossfadeActiveRef.current) {
+        const venue = venueRef.current;
+        if (!manualCrossfadeActiveRef.current && !venue) {
             return;
+        }
+        if (venue) {
+            venueRef.current = null;
+            setVenueHandoff(null);
+            venue.reply('failed');
         }
 
         if (manualCrossfadeFrameRef.current !== null) {
@@ -341,7 +357,7 @@ export function WebPlayer() {
             num === 1 ? playerRef.current?.player1() : playerRef.current?.player2();
         const inactivePlayer =
             num === 1 ? playerRef.current?.player2() : playerRef.current?.player1();
-        activePlayer?.setVolume(volume);
+        activePlayer?.setVolume(venue ? usePlayerStoreBase.getState().player.volume : volume);
         inactivePlayer?.setVolume(0);
         inactivePlayer?.ref?.getInternalPlayer()?.pause();
         finishFadeToNext();
@@ -366,120 +382,181 @@ export function WebPlayer() {
             const nextPlayer =
                 activePlayerNum === 1 ? playerRef.current?.player2() : playerRef.current?.player1();
 
+            const venue = venueRef.current;
+            const incoming = nextPlayer?.ref?.getInternalPlayer() as HTMLAudioElement | undefined;
+            if (
+                venue &&
+                (!venue.isCurrent() || !incoming || incoming.paused || !incoming.currentTime)
+            ) {
+                manualCrossfadeFinishingRef.current = false;
+                cancelManualCrossfade();
+                return;
+            }
             currentPlayer?.setVolume(0);
             currentPlayer?.ref?.getInternalPlayer()?.pause();
-            nextPlayer?.setVolume(volume);
-            mediaAutoNext({ ignoreRepeatOne: true });
+            nextPlayer?.setVolume(venue ? usePlayerStoreBase.getState().player.volume : volume);
+            if (venue && incoming) {
+                venueRef.current = null;
+                setVenueHandoff(null);
+                venue.commit(activePlayerNum === 1 ? 2 : 1, incoming.currentTime);
+                venue.reply('playing');
+            } else {
+                mediaAutoNext({ ignoreRepeatOne: true });
+            }
             manualCrossfadeFinishingRef.current = false;
             finishFadeToNext();
             resetTransition();
         },
-        [finishFadeToNext, mediaAutoNext, resetTransition, volume],
+        [cancelManualCrossfade, finishFadeToNext, mediaAutoNext, resetTransition, volume],
     );
 
-    const startManualCrossfade = useCallback(() => {
-        if (manualCrossfadeActiveRef.current) {
-            return;
-        }
+    const startManualCrossfade = useCallback(
+        (venue?: VenueHandoff) => {
+            if (
+                manualCrossfadeActiveRef.current ||
+                (venueRef.current && venueRef.current !== venue)
+            ) {
+                return;
+            }
 
-        if (activeCrossfadeSettingsRef.current !== null || isTransitioning) {
-            finishFadeToNext();
-            return;
-        }
+            if (activeCrossfadeSettingsRef.current !== null || isTransitioning) {
+                finishFadeToNext();
+                return;
+            }
 
-        const playerData = usePlayerStoreBase.getState().getPlayerData();
-        if (playerData.status !== PlayerStatus.PLAYING || !playerData.nextSong) {
-            finishFadeToNext();
-            return;
-        }
+            const playerData = usePlayerStoreBase.getState().getPlayerData();
+            if (playerData.status !== PlayerStatus.PLAYING || (!venue && !playerData.nextSong)) {
+                finishFadeToNext();
+                return;
+            }
 
-        const activePlayerNum = playerData.num;
-        const currentPlayer =
-            activePlayerNum === 1 ? playerRef.current?.player1() : playerRef.current?.player2();
-        const nextPlayer =
-            activePlayerNum === 1 ? playerRef.current?.player2() : playerRef.current?.player1();
-        const currentAudio = currentPlayer?.ref?.getInternalPlayer() as
-            | HTMLAudioElement
-            | undefined;
-        const nextAudio = nextPlayer?.ref?.getInternalPlayer() as HTMLAudioElement | undefined;
+            const activePlayerNum = playerData.num;
+            const currentPlayer =
+                activePlayerNum === 1 ? playerRef.current?.player1() : playerRef.current?.player2();
+            const nextPlayer =
+                activePlayerNum === 1 ? playerRef.current?.player2() : playerRef.current?.player1();
+            const currentAudio = currentPlayer?.ref?.getInternalPlayer() as
+                | HTMLAudioElement
+                | undefined;
+            const nextAudio = nextPlayer?.ref?.getInternalPlayer() as HTMLAudioElement | undefined;
 
-        if (!currentPlayer || !nextPlayer || !currentAudio || !nextAudio) {
-            finishFadeToNext();
-            return;
-        }
+            if (!currentPlayer || !nextPlayer || !currentAudio || !nextAudio) {
+                finishFadeToNext();
+                return;
+            }
 
-        // The automatic crossfade has already started the incoming slot. Starting a manual
-        // fade here would seek that same song back to zero and make it sound repeated.
-        if (!nextAudio.paused) {
-            finishFadeToNext();
-            return;
-        }
+            // The automatic crossfade has already started the incoming slot. Starting a manual
+            // fade here would seek that same song back to zero and make it sound repeated.
+            if (!nextAudio.paused) {
+                finishFadeToNext();
+                return;
+            }
 
-        const transitionSettings = captureCrossfadeTransitionSettings(
-            crossfadeDuration,
-            crossfadeStyle,
-        );
-        const currentRemaining =
-            currentAudio.duration - currentAudio.currentTime - MANUAL_CROSSFADE_END_PADDING_SECONDS;
-        const nextDuration = nextAudio.duration - MANUAL_CROSSFADE_END_PADDING_SECONDS;
-        const transitionDuration = resolveManualCrossfadeDuration(transitionSettings.duration, [
-            currentRemaining,
-            nextDuration,
-        ]);
+            const transitionSettings = captureCrossfadeTransitionSettings(
+                crossfadeDuration,
+                crossfadeStyle,
+            );
+            const currentRemaining =
+                currentAudio.duration -
+                currentAudio.currentTime -
+                MANUAL_CROSSFADE_END_PADDING_SECONDS;
+            const nextDuration = nextAudio.duration - MANUAL_CROSSFADE_END_PADDING_SECONDS;
+            const transitionDuration =
+                venue && transitionType !== PlayerStyle.CROSSFADE
+                    ? 0
+                    : resolveManualCrossfadeDuration(transitionSettings.duration, [
+                          currentRemaining / currentAudio.playbackRate,
+                          nextDuration / nextAudio.playbackRate,
+                      ]);
 
-        manualCrossfadeActiveRef.current = true;
-        activeCrossfadeSettingsRef.current = transitionSettings;
-        nextPlayer.setVolume(0);
-        nextPlayer.ref?.seekTo(0, 'seconds');
-        setIsTransitioning('manual');
+            manualCrossfadeActiveRef.current = true;
+            activeCrossfadeSettingsRef.current = transitionSettings;
+            nextPlayer.setVolume(0);
+            if (venue) nextAudio.volume = 0;
+            nextPlayer.ref?.seekTo(0, 'seconds');
+            setIsTransitioning('manual');
 
-        void nextAudio
-            .play()
-            .then(() => {
-                const startedAt = performance.now();
-                const transitionDurationMs = transitionDuration * 1000;
-
-                const updateVolumes = (now: number) => {
-                    if (!manualCrossfadeActiveRef.current) {
+            void nextAudio
+                .play()
+                .then(() => {
+                    if (!manualCrossfadeActiveRef.current || (venue && venueRef.current !== venue))
                         return;
-                    }
+                    const startedAt = performance.now();
+                    const transitionDurationMs = transitionDuration * 1000;
+                    let lastPosition = nextAudio.currentTime;
+                    let lastAdvance = startedAt;
+                    let reported = false;
 
-                    const progress = Math.min(1, (now - startedAt) / transitionDurationMs);
-                    const volumes = calculateCrossfadeVolumes(
-                        progress,
-                        volume,
-                        transitionSettings.style,
-                    );
-                    currentPlayer.setVolume(volumes.current);
-                    nextPlayer.setVolume(volumes.next);
+                    const updateVolumes = (now: number) => {
+                        if (
+                            !manualCrossfadeActiveRef.current ||
+                            (venue && venueRef.current !== venue)
+                        ) {
+                            return;
+                        }
 
-                    if (progress >= 1) {
-                        finishManualCrossfade(activePlayerNum);
-                        return;
-                    }
+                        if (venue && (!venue.isCurrent() || nextAudio.error || nextAudio.paused)) {
+                            cancelManualCrossfade();
+                            return;
+                        }
+                        if (venue && nextAudio.currentTime > lastPosition) {
+                            lastPosition = nextAudio.currentTime;
+                            lastAdvance = now;
+                        } else if (venue && now - lastAdvance > 3000) {
+                            cancelManualCrossfade();
+                            return;
+                        }
+                        // Drive a remote handover from decoded media time. Buffering the new source
+                        // must never fade a still-playing outgoing track into silence.
+                        const elapsed = venue
+                            ? (nextAudio.currentTime / nextAudio.playbackRate) * 1000
+                            : now - startedAt;
+                        const progress = Math.min(1, elapsed / Math.max(1, transitionDurationMs));
+                        const volumes = calculateCrossfadeVolumes(
+                            progress,
+                            venue ? usePlayerStoreBase.getState().player.volume : volume,
+                            transitionSettings.style,
+                        );
+                        currentPlayer.setVolume(volumes.current);
+                        nextPlayer.setVolume(volumes.next);
+
+                        if (venue && !reported && progress > 0 && now >= venue.deadline - 8000) {
+                            // A 21s overlap outlasts the Monitor command. Acknowledge actual incoming
+                            // playback while allowing the configured transition to finish locally.
+                            venue.reply('playing');
+                            reported = true;
+                        }
+                        if (progress >= 1) {
+                            finishManualCrossfade(activePlayerNum);
+                            return;
+                        }
+
+                        manualCrossfadeFrameRef.current = requestAnimationFrame(updateVolumes);
+                    };
 
                     manualCrossfadeFrameRef.current = requestAnimationFrame(updateVolumes);
-                };
-
-                manualCrossfadeFrameRef.current = requestAnimationFrame(updateVolumes);
-            })
-            .catch(() => {
-                cancelManualCrossfade();
-            });
-    }, [
-        cancelManualCrossfade,
-        crossfadeDuration,
-        crossfadeStyle,
-        finishFadeToNext,
-        finishManualCrossfade,
-        isTransitioning,
-        volume,
-    ]);
+                })
+                .catch(() => {
+                    if (!venue || venueRef.current === venue) cancelManualCrossfade();
+                });
+        },
+        [
+            cancelManualCrossfade,
+            crossfadeDuration,
+            crossfadeStyle,
+            finishFadeToNext,
+            finishManualCrossfade,
+            isTransitioning,
+            transitionType,
+            volume,
+        ],
+    );
 
     useEffect(() => {
-        eventEmitter.on('MEDIA_FADE_NEXT', startManualCrossfade);
+        const start = () => startManualCrossfade();
+        eventEmitter.on('MEDIA_FADE_NEXT', start);
         return () => {
-            eventEmitter.off('MEDIA_FADE_NEXT', startManualCrossfade);
+            eventEmitter.off('MEDIA_FADE_NEXT', start);
         };
     }, [startManualCrossfade]);
 
@@ -560,7 +637,13 @@ export function WebPlayer() {
                 }
                 resetTransition();
             },
-            onPlayerQueueChange: () => {
+            onPlayerQueueChange: (queue, previous) => {
+                if (
+                    venueRef.current &&
+                    queue.default === previous.default &&
+                    queue.shuffled === previous.shuffled
+                )
+                    return;
                 const wasManualCrossfade = manualCrossfadeActiveRef.current;
                 cancelManualCrossfade();
 
@@ -695,6 +778,8 @@ export function WebPlayer() {
                 manualCrossfadeFrameRef.current = null;
             }
             manualCrossfadeActiveRef.current = false;
+            venueRef.current?.reply('failed');
+            venueRef.current = null;
             finishFadeToNext();
         };
     }, [finishFadeToNext]);
@@ -760,6 +845,68 @@ export function WebPlayer() {
 
     const player1Url = source1?.url;
     const player2Url = source2?.url;
+
+    useEffect(
+        () =>
+            registerVenueHandoff((request) => {
+                const state = usePlayerStoreBase.getState();
+                const idle =
+                    state.player.playerNum === 1
+                        ? playerRef.current?.player2()
+                        : playerRef.current?.player1();
+                const audio = idle?.ref?.getInternalPlayer() as HTMLAudioElement | undefined;
+                if (
+                    venueRef.current ||
+                    state.fadeToNextActive ||
+                    activeCrossfadeSettingsRef.current ||
+                    audio?.paused === false
+                ) {
+                    request.reply('failed');
+                    return;
+                }
+                venueRef.current = request;
+                usePlayerStoreBase.setState({ fadeToNextActive: true });
+                setVenueHandoff(request);
+            }),
+        [],
+    );
+
+    useEffect(() => {
+        if (!venueHandoff) return;
+        const url = num === 1 ? player2Url : player1Url;
+        const interval = setInterval(() => {
+            if (venueRef.current !== venueHandoff) return;
+            const idle = num === 1 ? playerRef.current?.player2() : playerRef.current?.player1();
+            const audio = idle?.ref?.getInternalPlayer() as HTMLAudioElement | undefined;
+            // Once the incoming audio advances, the fade loop owns progress and cancellation.
+            if (
+                manualCrossfadeActiveRef.current &&
+                audio &&
+                !audio.paused &&
+                audio.currentTime > 0
+            ) {
+                clearInterval(interval);
+                return;
+            }
+            if (!venueHandoff.isCurrent() || performance.now() >= venueHandoff.deadline) {
+                cancelManualCrossfade();
+                return;
+            }
+            if (
+                manualCrossfadeActiveRef.current ||
+                !url ||
+                !audio ||
+                audio.currentSrc !== new URL(url, document.baseURI).href
+            )
+                return;
+            if (audio.error) {
+                cancelManualCrossfade();
+            } else if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+                startManualCrossfade(venueHandoff);
+            }
+        }, 40);
+        return () => clearInterval(interval);
+    }, [cancelManualCrossfade, num, player1Url, player2Url, startManualCrossfade, venueHandoff]);
 
     const calculateReplayGain = useCallback(
         (song: QueueSong, source: SongSource): number => {

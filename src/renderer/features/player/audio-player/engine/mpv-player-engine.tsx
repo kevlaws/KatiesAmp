@@ -25,7 +25,6 @@ import {
     MPV_AUDIO_CONFIGURATION_CHANGED,
     setMpvQueueGains,
 } from '/@/renderer/features/player/audio-player/utils/mpv-track-audio';
-import { registerVenueOutput } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
 import { useRadioStore } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { getMpvProperties } from '/@/renderer/features/settings/components/playback/mpv-properties';
 import {
@@ -101,10 +100,9 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
     } = props;
 
     const internalVolume = useRef(volume);
-    const venueSwitchGain = useRef(1);
     const setOutputVolume = useCallback((value: number) => {
         internalVolume.current = value;
-        mpvPlayer?.volume(value * venueSwitchGain.current);
+        mpvPlayer?.volume(value);
     }, []);
     const isInitialized = useMpvInitialized();
     const currentSong = usePlayerSong();
@@ -379,21 +377,6 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
 
         setOutputVolume(volume);
     }, [isInitialized, setOutputVolume, volume]);
-
-    useEffect(() => {
-        if (!mpvPlayer || !isInitialized) return;
-        const unregister = registerVenueOutput({
-            pause: mpvPlayer.pause,
-            setGain: (gain) => {
-                venueSwitchGain.current = gain;
-                setOutputVolume(internalVolume.current);
-            },
-        });
-        return () => {
-            unregister();
-            venueSwitchGain.current = 1;
-        };
-    }, [isInitialized, setOutputVolume]);
 
     // Update mute status
     useEffect(() => {
