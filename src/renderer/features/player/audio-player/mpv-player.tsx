@@ -238,11 +238,21 @@ export function MpvPlayer() {
                     cancelManualCrossfade();
                 }
                 const volume = usePlayerStore.getState().player.volume;
-                if (audioFadeOnStatusChange) {
+                if (audioFadeOnStatusChange || properties.fadeDuration) {
                     if (status === PlayerStatus.PLAYING) {
-                        fadeAndSetStatus(0, volume, PLAY_PAUSE_FADE_DURATION, PlayerStatus.PLAYING);
+                        fadeAndSetStatus(
+                            0,
+                            volume,
+                            properties.fadeDuration || PLAY_PAUSE_FADE_DURATION,
+                            PlayerStatus.PLAYING,
+                        );
                     } else {
-                        fadeAndSetStatus(volume, 0, PLAY_PAUSE_FADE_DURATION, status);
+                        fadeAndSetStatus(
+                            volume,
+                            0,
+                            properties.fadeDuration || PLAY_PAUSE_FADE_DURATION,
+                            status,
+                        );
                     }
                 } else {
                     if (status === PlayerStatus.PLAYING) {

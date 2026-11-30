@@ -9,6 +9,16 @@ export interface VenueCommand {
     track: string;
 }
 
+export interface VenueControlCommand {
+    action: 'fade-in' | 'fade-out' | 'pause' | 'play' | 'queue' | 'skip' | 'volume';
+    expectedQueue?: string;
+    id: string;
+    ids?: string[];
+    remainingMs: number;
+    track: string;
+    volume?: number;
+}
+
 export interface VenuePlayback {
     collection: string;
     collectionId: string;
@@ -18,6 +28,16 @@ export interface VenuePlayback {
 }
 
 export interface VenuePoll {
+    controlReceipt?: { id: string; status: 'applied' | 'failed' };
+    controls?: {
+        artist: string;
+        duration: number;
+        queueBlocked: boolean;
+        requests: { artist: string; id: string; key: string; name: string }[];
+        title: string;
+        version: 1;
+        volume: number;
+    };
     current: VenuePlayback;
     deviceId: string;
     receipt?: { id: string; status: 'failed' | 'playing' | 'queued' | 'unconfirmed' };
@@ -26,5 +46,6 @@ export interface VenuePoll {
 
 export interface VenueReply {
     command: null | VenueCommand;
+    controlCommand?: null | VenueControlCommand;
     enabled: boolean;
 }

@@ -55,7 +55,7 @@ export async function pollVenueMonitor(input: VenuePoll): Promise<VenueReply> {
     if (response.status === 401 || response.status === 403)
         return { command: null, enabled: false };
     if (!response.ok) throw new Error('Venue Monitor is unavailable');
-    const { command } = await response.json();
+    const { command, controlCommand } = await response.json();
     if (
         command &&
         (!['after', 'now'].includes(command.timing) ||
@@ -66,5 +66,27 @@ export async function pollVenueMonitor(input: VenuePoll): Promise<VenueReply> {
             !Number.isFinite(command.remainingMs))
     )
         throw new Error('Invalid venue playlist change');
-    return { command, enabled: true };
+    if (
+        controlCommand &&
+        (!['fade-in', 'fade-out', 'pause', 'play', 'queue', 'skip', 'volume'].includes(
+            controlCommand.action,
+        ) ||
+            typeof controlCommand.id !== 'string' ||
+            typeof controlCommand.track !== 'string' ||
+            !Number.isFinite(controlCommand.remainingMs) ||
+            controlCommand.remainingMs <= 0 ||
+            (controlCommand.action === 'queue' &&
+                (!Array.isArray(controlCommand.ids) ||
+                    controlCommand.ids.length > 5 ||
+                    controlCommand.ids.some(
+                        (id: unknown) => typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id),
+                    ) ||
+                    typeof controlCommand.expectedQueue !== 'string')) ||
+            (controlCommand.action === 'volume' &&
+                (!Number.isInteger(controlCommand.volume) ||
+                    controlCommand.volume < 0 ||
+                    controlCommand.volume > 100)))
+    )
+        throw new Error('Invalid venue player control');
+    return { command, controlCommand, enabled: true };
 }

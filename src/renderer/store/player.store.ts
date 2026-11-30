@@ -147,6 +147,7 @@ interface State {
         volume: number;
     };
     queue: QueueData;
+    venueFadeDuration: number;
 }
 
 // Calculates the next song based on repeat mode and current position
@@ -387,6 +388,7 @@ const initialState: State = {
         songs: {},
         source: null,
     },
+    venueFadeDuration: 0,
 };
 
 export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
@@ -2283,12 +2285,18 @@ export const subscribePlayerVolume = (
 };
 
 export const subscribePlayerStatus = (
-    onChange: (properties: { status: PlayerStatus }, prev: { status: PlayerStatus }) => void,
+    onChange: (
+        properties: { fadeDuration?: number; status: PlayerStatus },
+        prev: { status: PlayerStatus },
+    ) => void,
 ) => {
     return usePlayerStoreBase.subscribe(
         (state) => state.player.status,
         (status, prevStatus) => {
-            onChange({ status }, { status: prevStatus });
+            onChange(
+                { fadeDuration: usePlayerStoreBase.getState().venueFadeDuration, status },
+                { status: prevStatus },
+            );
         },
     );
 };
@@ -2646,6 +2654,14 @@ export const usePlayerQueue = () => {
     );
 };
 
+export function fadeVenueStatus(status: PlayerStatus) {
+    usePlayerStoreBase.setState((state) => {
+        state.venueFadeDuration = 3000;
+        state.player.status = status;
+    });
+    usePlayerStoreBase.setState({ venueFadeDuration: 0 });
+}
+
 export function prepareVenueQueue(songs: Song[]) {
     const queue = prepareImmediateQueue(songs.map(toQueueSong));
     return {
@@ -2693,6 +2709,40 @@ export function replaceAfterCurrentTrack(songs: Song[], expected: string) {
         },
     );
     return true;
+}
+
+export function setVenueRequests(songs: Song[], track: string, expectedQueue: string) {
+    const state = usePlayerStoreBase.getState();
+    if (
+        songs.length > 5 ||
+        state.getCurrentSong()?._uniqueId !== track ||
+        venueRequests()
+            .map((song) => song._uniqueId)
+            .join('.') !== expectedQueue ||
+        state.fadeToNextActive ||
+        (songs.length > 0 &&
+            (state.player.repeat === PlayerRepeat.ONE || state.player.pauseOnNextSongEnd))
+    )
+        return false;
+    const old = state
+        .getQueue()
+        .items.filter((song) => song._venueRequest && song._uniqueId !== track);
+    if (old.length) state.clearSelected(old);
+    if (songs.length)
+        usePlayerStoreBase.getState().addToQueueByUniqueId(
+            songs.map((song) => ({ ...song, _venueRequest: true })),
+            track,
+            'bottom',
+        );
+    return true;
+}
+
+export function venueRequests() {
+    const state = usePlayerStoreBase.getState();
+    const order = state.getPlaybackQueue().items;
+    const current = state.getCurrentSong()?._uniqueId;
+    const index = order.findIndex((song) => song._uniqueId === current);
+    return order.slice(index + 1).filter((song) => song._venueRequest);
 }
 
 function appendMissingQueueIds(state: PlaybackQueueState, uniqueIds: string[]) {

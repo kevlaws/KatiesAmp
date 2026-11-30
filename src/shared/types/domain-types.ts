@@ -83,6 +83,7 @@ export type QueueSong = Song & {
     _contextPlaylistId?: null | string;
     _contextPlaylistName?: null | string;
     _uniqueId: string;
+    _venueRequest?: boolean;
 };
 
 export interface QueueSource {
