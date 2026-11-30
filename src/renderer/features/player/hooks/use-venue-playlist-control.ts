@@ -1,4 +1,9 @@
-import type { VenueCommand, VenuePlayback, VenuePoll } from '/@/shared/types/venue-control';
+import type {
+    VenueCommand,
+    VenueControlCommand,
+    VenuePlayback,
+    VenuePoll,
+} from '/@/shared/types/venue-control';
 
 import { useEffect } from 'react';
 
@@ -6,14 +11,18 @@ import { api } from '/@/renderer/api';
 import { switchVenuePlaylist } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
 import { useAuthStore } from '/@/renderer/store/auth.store';
 import {
+    fadeVenueStatus,
     prepareVenueQueue,
     replaceAfterCurrentTrack,
+    setVenueRequests,
     usePlayerStoreBase,
+    venueRequests,
 } from '/@/renderer/store/player.store';
 import { useSettingsStore } from '/@/renderer/store/settings.store';
 import { subscribePlayerProgress, useTimestampStoreBase } from '/@/renderer/store/timestamp.store';
+import { logger } from '/@/renderer/utils/logger';
 import { ServerType } from '/@/shared/types/domain-types';
-import { Play, PlayerType } from '/@/shared/types/types';
+import { Play, PlayerRepeat, PlayerStatus, PlayerType } from '/@/shared/types/types';
 
 export function useVenuePlaylistControl(
     enabled: boolean,
@@ -28,6 +37,22 @@ export function useVenuePlaylistControl(
         const { signal } = controller;
         let timer: ReturnType<typeof setTimeout>;
         let receipt: VenuePoll['receipt'];
+        let controlReceipt: VenuePoll['controlReceipt'];
+        const consumed = usePlayerStoreBase.subscribe(
+            (state) => state.getCurrentSong(),
+            (next, previous) => {
+                if (previous?._venueRequest && next?._uniqueId !== previous._uniqueId) {
+                    queueMicrotask(() => {
+                        const state = usePlayerStoreBase.getState();
+                        if (
+                            state.getCurrentSong()?._uniqueId !== previous._uniqueId &&
+                            state.queue.songs[previous._uniqueId]
+                        )
+                            state.clearSelected([previous]);
+                    });
+                }
+            },
+        );
         const active = () =>
             !signal.aborted &&
             useAuthStore.getState().currentServer?.id === serverId &&
@@ -111,12 +136,94 @@ export function useVenuePlaylistControl(
             });
         }
 
+        async function applyControl(command: VenueControlCommand, deadline: number) {
+            const state = usePlayerStoreBase.getState();
+            const valid = () => active() && performance.now() < deadline;
+            if (!valid() || (state.getCurrentSong()?._uniqueId ?? '') !== command.track)
+                return false;
+            if (command.action === 'skip' && state.player.status !== PlayerStatus.PLAYING)
+                return false;
+            if (command.action === 'queue') {
+                const songs = await Promise.all(
+                    command.ids!.map((id) =>
+                        api.controller.getSongDetail({
+                            apiClientProps: { serverId: serverId!, signal },
+                            query: { id },
+                        }),
+                    ),
+                );
+                return (
+                    valid() &&
+                    songs.every(Boolean) &&
+                    setVenueRequests(
+                        songs.filter((song) => !!song),
+                        command.track,
+                        command.expectedQueue!,
+                    )
+                );
+            }
+            if (command.action === 'volume') {
+                state.setVolume(command.volume!);
+                return true;
+            }
+            if (command.action === 'pause') {
+                state.mediaPause();
+                return true;
+            }
+            if (command.action === 'fade-out' || command.action === 'fade-in') {
+                const status =
+                    command.action === 'fade-out' ? PlayerStatus.PAUSED : PlayerStatus.PLAYING;
+                if (state.player.status === status) return false;
+                fadeVenueStatus(status);
+                await new Promise<void>((resolve) => setTimeout(resolve, 3100));
+                return valid() && usePlayerStoreBase.getState().player.status === status;
+            }
+            if (command.action === 'play') state.mediaPlay();
+            else state.mediaNext(false);
+            if (
+                command.action === 'skip' &&
+                usePlayerStoreBase.getState().player.status !== PlayerStatus.PLAYING
+            )
+                return true;
+            const track = usePlayerStoreBase.getState().getCurrentSong()?._uniqueId;
+            return new Promise<boolean>((resolve) => {
+                const done = (ok: boolean) => {
+                    clearTimeout(timeout);
+                    unsubscribe();
+                    signal.removeEventListener('abort', cancel);
+                    resolve(ok);
+                };
+                const cancel = () => done(false);
+                const unsubscribe = subscribePlayerProgress((next, previous) => {
+                    const current = usePlayerStoreBase.getState();
+                    if (
+                        valid() &&
+                        current.getCurrentSong()?._uniqueId === track &&
+                        current.player.status === PlayerStatus.PLAYING &&
+                        next.timestamp > previous.timestamp
+                    )
+                        done(true);
+                });
+                const timeout = setTimeout(
+                    cancel,
+                    Math.min(7000, Math.max(1, deadline - performance.now())),
+                );
+                signal.addEventListener('abort', cancel, { once: true });
+            });
+        }
+
         async function poll() {
             if (!active()) return;
             let delay = 3000;
             try {
                 const start = performance.now();
                 const response = await window.api.venueControl({
+                    controlReceipt,
+                    controls: [PlayerType.LOCAL, PlayerType.WEB].includes(
+                        useSettingsStore.getState().playback.type,
+                    )
+                        ? controlSnapshot()
+                        : undefined,
                     current: snapshot(),
                     deviceId,
                     receipt,
@@ -124,6 +231,7 @@ export function useVenuePlaylistControl(
                 });
                 if (!response.enabled || !active()) return;
                 receipt = undefined;
+                controlReceipt = undefined;
                 if (response.command) {
                     const command = response.command;
                     const status = await apply(
@@ -131,6 +239,18 @@ export function useVenuePlaylistControl(
                         start + Math.min(15000, command.remainingMs),
                     ).catch(() => 'failed' as const);
                     receipt = { id: command.id, status };
+                    delay = 0;
+                } else if (response.controlCommand) {
+                    const command = response.controlCommand;
+                    const applied = await applyControl(
+                        command,
+                        start + Math.min(12000, command.remainingMs),
+                    ).catch(() => false);
+                    controlReceipt = { id: command.id, status: applied ? 'applied' : 'failed' };
+                    if (!applied)
+                        logger.warn('Venue Control command could not be applied', {
+                            action: command.action,
+                        });
                     delay = 0;
                 }
             } catch {
@@ -141,9 +261,31 @@ export function useVenuePlaylistControl(
         void poll();
         return () => {
             controller.abort();
+            consumed();
             clearTimeout(timer);
         };
     }, [enabled, serverId, userId]);
+}
+
+function controlSnapshot(): NonNullable<VenuePoll['controls']> {
+    const state = usePlayerStoreBase.getState(),
+        song = state.getCurrentSong();
+    return {
+        artist: song?.artistName ?? '',
+        duration: song?.duration ?? 0,
+        queueBlocked: state.player.repeat === PlayerRepeat.ONE || state.player.pauseOnNextSongEnd,
+        requests: venueRequests()
+            .slice(0, 5)
+            .map((item) => ({
+                artist: item.artistName,
+                id: item.id,
+                key: item._uniqueId,
+                name: item.name,
+            })),
+        title: song?.name ?? '',
+        version: 1,
+        volume: state.player.volume,
+    };
 }
 
 function snapshot(): VenuePlayback {
