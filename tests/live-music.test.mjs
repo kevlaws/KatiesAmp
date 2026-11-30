@@ -3,7 +3,9 @@ import test from 'node:test';
 
 import {
     accountVenue,
-    parseLineup,
+    lineupForDate,
+    parseCalendar,
+    showsOnDay,
     venueDay,
     venues,
 } from '../src/renderer/features/live-music/lineup.ts';
@@ -48,11 +50,21 @@ test('the lineup includes simultaneous bookings and late sets, sorted within the
         entry(5, first.start, venues.Leeds),
         entry(6, '2026-07-01T03:59:00+01:00'),
     ];
+    const calendar = parseCalendar({ data, success: true }, 'York');
+    const today = { date: day.date, shows: showsOnDay(calendar, day) };
     assert.deepEqual(
-        parseLineup({ data, success: true }, 'York', day).map((s) => s.id),
+        lineupForDate(today, day.date).map((s) => s.id),
         ['1', '2', '3'],
     );
-    assert.deepEqual(parseLineup({ data: [], success: true }, 'York', day), []);
-    assert.throws(() => parseLineup({ success: false }, 'York', day));
-    assert.throws(() => parseLineup({ data: [{}], success: true }, 'York', day));
+    // v1.19.1 saved only the current venue day.
+    assert.equal(lineupForDate(today, '2026-07-02'), undefined);
+    const saved = { ...today, calendar };
+    assert.deepEqual(
+        lineupForDate(saved, '2026-07-02').map((s) => s.id),
+        ['4'],
+    );
+    assert.deepEqual(lineupForDate(saved, '2026-07-05'), []);
+    assert.deepEqual(parseCalendar({ data: [], success: true }, 'York'), []);
+    assert.throws(() => parseCalendar({ success: false }, 'York'));
+    assert.throws(() => parseCalendar({ data: [{}], success: true }, 'York'));
 });

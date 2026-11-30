@@ -12,6 +12,25 @@ const event = (venue, artist, start, id = 1) => ({
 const documentsTitle = 'Music & DJ Resources';
 const musicTitle = 'Today’s live music';
 
+test('@full keeps the live music heading clear of the venue selector', async ({ page }) => {
+    await login(page);
+    await navigateTo(page, '/live-music');
+    const heading = page.getByRole('heading', { level: 1, name: 'Live music' });
+    const selector = heading.locator('..').getByLabel('Choose venue', { exact: true });
+    for (const width of [1600, 800]) {
+        await page.setViewportSize({ height: 900, width });
+        await expect(selector).toBeVisible();
+        const textBottom = await heading.evaluate(async (element) => {
+            await document.fonts.ready;
+            const text = document.createRange();
+            text.selectNodeContents(element);
+            return text.getBoundingClientRect().bottom;
+        });
+        const field = await selector.boundingBox();
+        expect(field.y - textBottom).toBeGreaterThanOrEqual(8);
+    }
+});
+
 test('@full shares a single Birmingham Cavern lineup across both views, with independently collapsible venue lists', async ({
     mockJellyfin,
     page,
@@ -59,7 +78,7 @@ test('@full shares a single Birmingham Cavern lineup across both views, with ind
     await docs.click();
     await expect(left.getByRole('button', { name: 'DJ Briefing' })).toBeVisible();
     await page.getByRole('link', { exact: true, name: 'Live music' }).click();
-    const table = page.getByRole('table', { name: musicTitle });
+    const table = page.getByRole('table', { name: 'Birmingham · Friday, 27 November 2026' });
     await expect(table).toContainText('14:00');
     expect(calls).toEqual([birmingham]);
     name = 'Revised set';
@@ -72,6 +91,60 @@ test('@full shares a single Birmingham Cavern lineup across both views, with ind
         page.locator('.media-player').getByRole('button', { exact: true, name: 'Pause' }),
     ).toBeVisible();
     expect(calls).toEqual([birmingham, birmingham]);
+});
+
+test('@full browses venue dates independently of the sidebar using one feed', async ({
+    mockJellyfin,
+    page,
+}) => {
+    mockJellyfin.state.username = 'York';
+    mockJellyfin.state.isAdmin = false;
+    await page.clock.install({ time: new Date('2026-11-28T03:55:00Z') });
+    let requests = 0;
+    await page.route(feed, async (route) => {
+        requests++;
+        await route.fulfill({
+            json: {
+                data: [
+                    event(york, 'Friday encore', '2026-11-28T03:00:00Z'),
+                    event(york, 'Saturday band', '2026-11-28T18:00:00Z', 2),
+                    event(york, 'Sunday singer', '2026-11-29T15:00:00Z', 3),
+                ],
+                success: true,
+            },
+        });
+    });
+    await login(page, { username: 'York' });
+    const sidebar = page.locator('#left-sidebar');
+    await expect(sidebar).toContainText('Friday encore');
+    await navigateTo(page, '/live-music');
+    const today = page.getByRole('button', { exact: true, name: 'Today' });
+    const tomorrow = page.getByRole('button', { exact: true, name: 'Tomorrow' });
+    const datePicker = page.getByRole('textbox', { name: 'Choose date…' });
+    const table = page.getByRole('table', { name: /^York ·/ });
+    await expect(today).toHaveAttribute('aria-pressed', 'true');
+    await expect(table).toContainText('Friday encore');
+    await tomorrow.click();
+    await expect(table).toContainText('Saturday band');
+    await expect(sidebar).toContainText('Friday encore');
+    await expect(sidebar.getByRole('button', { name: 'Tomorrow' })).toHaveCount(0);
+    expect(requests).toBe(1);
+
+    await page.clock.fastForward(5 * 60_000);
+    await expect(sidebar).toContainText('Saturday band');
+    await expect(table).toContainText('Sunday singer');
+    await datePicker.click();
+    await page.getByRole('button', { exact: true, name: '30 November 2026' }).click();
+    await expect(
+        page.getByText('No live music listed for York on Monday, 30 November 2026.'),
+    ).toBeVisible();
+    await expect(sidebar).toContainText('Saturday band');
+    await datePicker.click();
+    await page.getByRole('button', { exact: true, name: '29 November 2026' }).click();
+    await expect(table).toContainText('Sunday singer');
+    await today.click();
+    await expect(table).toContainText('Saturday band');
+    expect(requests).toBe(2);
 });
 
 test('@full Admin remembers the chosen venue, uses its saved lineup offline and rolls over at 04:00', async ({

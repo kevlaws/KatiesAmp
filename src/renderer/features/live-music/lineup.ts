@@ -35,22 +35,34 @@ export function accountVenue(username?: null | string) {
     return venueNames.find((venue) => venue.toLowerCase() === name);
 }
 
+export function nextVenueDate(date: string) {
+    return dayjs.utc(date).add(1, 'day').format('YYYY-MM-DD');
+}
+
 export function venueDay(now = Date.now()) {
     const london = dayjs(now).tz(zone);
     const calendarDay = dayjs.utc(london.format('YYYY-MM-DD'));
     const date = (london.hour() < 4 ? calendarDay.subtract(1, 'day') : calendarDay).format(
         'YYYY-MM-DD',
     );
-    const tomorrow = dayjs.utc(date).add(1, 'day').format('YYYY-MM-DD');
+    return venueDayForDate(date);
+}
+
+function venueDayForDate(date: string) {
     return {
         date,
-        end: dayjs.tz(tomorrow + ' 04:00', zone).valueOf(),
+        end: dayjs.tz(nextVenueDate(date) + ' 04:00', zone).valueOf(),
         start: dayjs.tz(date + ' 04:00', zone).valueOf(),
     };
 }
 
 const showSchema = z.object({ artist: z.string(), id: z.string(), start: z.number() });
-const savedSchema = z.object({ date: z.string(), shows: z.array(showSchema) });
+const savedSchema = z.object({
+    calendar: z.array(showSchema).optional(),
+    date: z.string(),
+    shows: z.array(showSchema),
+});
+export type SavedLineup = z.infer<typeof savedSchema>;
 export type Show = z.infer<typeof showSchema>;
 const feedSchema = z.object({ data: z.array(z.unknown()), success: z.literal(true) });
 const eventSchema = z.object({
@@ -60,7 +72,12 @@ const eventSchema = z.object({
     venue: z.object({ uuid: z.string() }),
 });
 
-export function parseLineup(payload: unknown, venue: Venue, day: ReturnType<typeof venueDay>) {
+export function lineupForDate(lineup: SavedLineup | undefined, date: string) {
+    if (lineup?.date === date) return lineup.shows;
+    return lineup?.calendar && showsOnDay(lineup.calendar, venueDayForDate(date));
+}
+
+export function parseCalendar(payload: unknown, venue: Venue) {
     const shows = new Map<string, Show>();
     const { data } = feedSchema.parse(payload);
     let hasValidBooking = false;
@@ -70,13 +87,15 @@ export function parseLineup(payload: unknown, venue: Venue, day: ReturnType<type
         hasValidBooking = true;
         if (event.data.venue.uuid !== venues[venue]) continue;
         const start = Date.parse(event.data.start);
-        if (start >= day.start && start < day.end) {
-            const id = String(event.data.id);
-            shows.set(id, { artist: event.data.artist.name, id, start });
-        }
+        const id = String(event.data.id);
+        shows.set(id, { artist: event.data.artist.name, id, start });
     }
     if (data.length && !hasValidBooking) throw new Error('GigPig returned unrecognised bookings');
     return [...shows.values()].sort((a, b) => a.start - b.start);
+}
+
+export function showsOnDay(shows: Show[], day: ReturnType<typeof venueDay>) {
+    return shows.filter(({ start }) => start >= day.start && start < day.end);
 }
 
 const storageKey = (venue: Venue) => 'gigpig-lineup-v1:' + venues[venue];
@@ -95,13 +114,14 @@ export async function fetchLineup(
         },
     );
     if (!response.ok) throw new Error('GigPig returned HTTP ' + response.status);
-    const shows = parseLineup(await response.json(), venue, day);
+    const calendar = parseCalendar(await response.json(), venue);
+    const lineup = { calendar, date: day.date, shows: showsOnDay(calendar, day) };
     try {
-        localStorage.setItem(storageKey(venue), JSON.stringify({ date: day.date, shows }));
+        localStorage.setItem(storageKey(venue), JSON.stringify(lineup));
     } catch {
         // The current lineup remains usable in memory.
     }
-    return shows;
+    return lineup;
 }
 
 export function readSavedLineup(venue: Venue, date: string) {
@@ -109,7 +129,7 @@ export function readSavedLineup(venue: Venue, date: string) {
         const saved = savedSchema.safeParse(
             JSON.parse(localStorage.getItem(storageKey(venue)) ?? 'null'),
         );
-        if (saved.success && saved.data.date === date) return saved.data.shows;
+        if (saved.success && saved.data.date === date) return saved.data;
     } catch {
         // Storage can be unavailable in a temporary profile.
     }
