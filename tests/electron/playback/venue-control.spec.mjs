@@ -1,10 +1,11 @@
-import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
+
 import { expect, getSongCell, login, navigateTo, test } from '../fixtures/katiesamp-test.mjs';
 
 async function monitorFor(deviceId) {
-    let snapshot, pending, receipt;
+    let pending, receipt, snapshot;
     const server = createServer(async (req, res) => {
         let body = '';
         for await (const part of req) body += part;
@@ -17,22 +18,20 @@ async function monitorFor(deviceId) {
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
     return {
-        pairing: {
-            origin: 'http://127.0.0.1:' + server.address().port,
-            deviceId,
-            userId: 'test-user',
-            token: 'b'.repeat(43),
-        },
-        current: () => snapshot,
+        close: () =>
+            new Promise((done) => {
+                server.close(done);
+                server.closeAllConnections();
+            }),
         async command(action, extra = {}, expectedStatus = 'applied') {
             await expect.poll(() => snapshot?.controls?.version).toBe(1);
             const id = String(Date.now()) + action;
             receipt = null;
             pending = {
-                id,
                 action,
-                track: snapshot.current.track,
+                id,
                 remainingMs: 12000,
+                track: snapshot.current.track,
                 ...extra,
                 ...(action === 'queue'
                     ? { expectedQueue: snapshot.controls.requests.map((row) => row.key).join('.') }
@@ -41,11 +40,13 @@ async function monitorFor(deviceId) {
             await expect.poll(() => receipt?.id, { timeout: 15000 }).toBe(id);
             expect(receipt.status, action).toBe(expectedStatus);
         },
-        close: () =>
-            new Promise((done) => {
-                server.close(done);
-                server.closeAllConnections();
-            }),
+        current: () => snapshot,
+        pairing: {
+            deviceId,
+            origin: 'http://127.0.0.1:' + server.address().port,
+            token: 'b'.repeat(43),
+            userId: 'test-user',
+        },
     };
 }
 
@@ -63,8 +64,8 @@ for (const transitionType of ['normal', 'crossfade'])
             const deviceId = await page.evaluate(
                     () => JSON.parse(localStorage.getItem('store_authentication')).state.deviceId,
                 ),
-                profile = await electronApp.evaluate(({ app }) => app.getPath('userData')),
-                monitor = await monitorFor(deviceId);
+                monitor = await monitorFor(deviceId),
+                profile = await electronApp.evaluate(({ app }) => app.getPath('userData'));
             try {
                 await writeFile(
                     join(profile, 'venue-monitor.json'),
@@ -82,8 +83,8 @@ for (const transitionType of ['normal', 'crossfade'])
                             JSON.stringify({
                                 state: {
                                     player: {
-                                        transitionType: mode,
                                         crossfadeDuration: 3,
+                                        transitionType: mode,
                                         volume: 35,
                                     },
                                 },
