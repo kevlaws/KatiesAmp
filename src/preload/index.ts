@@ -1,4 +1,6 @@
-import { contextBridge, webUtils } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+
+import type { VenuePoll, VenueReply } from '../shared/types/venue-control';
 
 import { autodiscover } from './autodiscover';
 import { browser } from './browser';
@@ -33,6 +35,8 @@ const api = {
     offline,
     remote,
     utils,
+    venueControl: (input: VenuePoll): Promise<VenueReply> =>
+        ipcRenderer.invoke('venue-control-poll', input),
     visualizer,
 };
 

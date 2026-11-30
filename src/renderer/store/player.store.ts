@@ -2697,6 +2697,44 @@ export const usePlayerQueue = () => {
     );
 };
 
+export function replaceAfterCurrentTrack(songs: Song[], expected: string) {
+    const state = usePlayerStoreBase.getState();
+    const current = state.getCurrentSong();
+    if (
+        !songs.length ||
+        !current ||
+        current._uniqueId !== expected ||
+        state.player.status !== PlayerStatus.PLAYING ||
+        state.fadeToNextActive ||
+        state.player.repeat === PlayerRepeat.ONE ||
+        state.player.pauseOnNextSongEnd
+    )
+        return false;
+    const items = songs.map(toQueueSong);
+    const ids = items.map((item) => item._uniqueId);
+    usePlayerStoreBase.setState((draft) => {
+        for (const item of items) draft.queue.songs[item._uniqueId] = item;
+        draft.player.index = 0;
+        draft.queue.default = [expected, ...ids];
+        draft.queue.shuffled =
+            draft.player.shuffle === PlayerShuffle.TRACK
+                ? [0, ...shuffleInPlace(ids.map((_, index) => index + 1))]
+                : [];
+        resetQueueCycle(draft, items, ids);
+        cleanupOrphanedSongs(draft);
+    });
+    const unsubscribe = usePlayerStoreBase.subscribe(
+        (s) => s.getCurrentSong()?._uniqueId,
+        (next) => {
+            if (next === expected) return;
+            unsubscribe();
+            const latest = usePlayerStoreBase.getState();
+            if (latest.queue.default.includes(expected)) latest.clearSelected([current]);
+        },
+    );
+    return true;
+}
+
 function appendMissingQueueIds(state: PlaybackQueueState, uniqueIds: string[]) {
     const existingIds = new Set(state.queue.default);
 
