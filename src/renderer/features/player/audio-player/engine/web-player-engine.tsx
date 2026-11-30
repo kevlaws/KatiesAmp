@@ -15,7 +15,6 @@ import {
     convertToLogVolume,
     shouldInterruptPlaybackForError,
 } from '/@/renderer/features/player/audio-player/utils/player-utils';
-import { registerVenueOutput } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
 import { logger } from '/@/renderer/utils/logger';
 import { PlayerStatus } from '/@/shared/types/types';
 
@@ -233,19 +232,13 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         },
     }));
 
-    const [venueSwitchGain, setVenueSwitchGain] = useState(1);
-    const volume1 = convertToLogVolume(internalVolume1) * venueSwitchGain;
-    const volume2 = convertToLogVolume(internalVolume2) * venueSwitchGain;
+    const volume1 = convertToLogVolume(internalVolume1);
+    const volume2 = convertToLogVolume(internalVolume2);
 
     const pauseBothPlayers = useCallback(() => {
         player1Ref.current?.getInternalPlayer()?.pause();
         player2Ref.current?.getInternalPlayer()?.pause();
     }, []);
-
-    useEffect(() => {
-        if (isLoading) return;
-        return registerVenueOutput({ pause: pauseBothPlayers, setGain: setVenueSwitchGain });
-    }, [isLoading, pauseBothPlayers]);
 
     const mediaErrorLabel = (code: number | undefined) => {
         switch (code) {

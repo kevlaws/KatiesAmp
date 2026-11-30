@@ -72,6 +72,9 @@ test('@full fades into the next queued track without advancing twice', async ({ 
     await page.waitForLoadState('domcontentloaded');
     await navigateTo(page, '/library/songs');
 
+    // Let the album details arrive mid-fade, as they can on a slow venue connection.
+    const { promise: albumRequest, resolve: holdAlbumRequest } = Promise.withResolvers();
+    await page.route(/\/users\/test-user\/items\/album-1(?:\?|$)/i, holdAlbumRequest, { times: 1 });
     const firstSong = getSongCell(page, 'Automation Track 1');
     await expect(firstSong).toBeVisible({ timeout: 15_000 });
     await firstSong.dblclick();
@@ -91,6 +94,13 @@ test('@full fades into the next queued track without advancing twice', async ({ 
         )
         .toBeGreaterThan(1);
 
+    const route = await albumRequest;
+    const response = await route.fetch();
+    await route.fulfill({
+        json: { ...(await response.json()), Name: 'Refreshed album title' },
+        response,
+    });
+    await expect(playerBar.locator('.song-album')).toContainText('Refreshed album title');
     await expect(playerBar.getByText('Automation Track 2', { exact: true })).toBeVisible({
         timeout: 8_000,
     });

@@ -1,41 +1,23 @@
-interface VenueOutput {
-    pause: () => void;
-    setGain: (gain: number) => void;
-}
+import type { prepareVenueQueue } from '/@/renderer/store/player.store';
 
-const FADE_MS = 1500;
-let activeOutput: undefined | VenueOutput;
+export type VenueHandoff = ReturnType<typeof prepareVenueQueue> & {
+    deadline: number;
+    isCurrent: () => boolean;
+    reply: (result: 'failed' | 'playing') => void;
+};
 
-export function registerVenueOutput(output: VenueOutput) {
-    activeOutput = output;
+let receive: ((handoff: VenueHandoff) => void) | undefined;
+
+export function registerVenueHandoff(handler: NonNullable<typeof receive>) {
+    receive = handler;
     return () => {
-        if (activeOutput === output) activeOutput = undefined;
+        if (receive === handler) receive = undefined;
     };
 }
 
-export async function switchWithVenueFade(
-    isCurrent: () => boolean,
-    deadline: number,
-    switchQueue: () => void,
-) {
-    const output = activeOutput;
-    const start = performance.now();
-    if (!output || start + FADE_MS >= deadline) return false;
-
-    try {
-        while (activeOutput === output && isCurrent()) {
-            const remaining = Math.max(0, 1 - (performance.now() - start) / FADE_MS);
-            output.setGain(remaining);
-            if (remaining === 0) {
-                // Silence the old source before restoring gain. Loading its replacement is async.
-                output.pause();
-                switchQueue();
-                return true;
-            }
-            await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-        return false;
-    } finally {
-        if (activeOutput === output) output.setGain(1);
-    }
+export function switchVenuePlaylist(handoff: Omit<VenueHandoff, 'reply'>) {
+    return new Promise<'failed' | 'playing'>((reply) => {
+        if (receive) receive({ ...handoff, reply });
+        else reply('failed');
+    });
 }
