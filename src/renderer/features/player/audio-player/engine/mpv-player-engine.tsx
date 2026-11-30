@@ -25,6 +25,7 @@ import {
     MPV_AUDIO_CONFIGURATION_CHANGED,
     setMpvQueueGains,
 } from '/@/renderer/features/player/audio-player/utils/mpv-track-audio';
+import { registerVenueOutput } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
 import { useRadioStore } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { getMpvProperties } from '/@/renderer/features/settings/components/playback/mpv-properties';
 import {
@@ -99,7 +100,12 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
         volume,
     } = props;
 
-    const [internalVolume, setInternalVolume] = useState(volume / 100 || 0);
+    const internalVolume = useRef(volume);
+    const venueSwitchGain = useRef(1);
+    const setOutputVolume = useCallback((value: number) => {
+        internalVolume.current = value;
+        mpvPlayer?.volume(value * venueSwitchGain.current);
+    }, []);
     const isInitialized = useMpvInitialized();
     const currentSong = usePlayerSong();
     const { setSettings } = useSettingsStoreActions();
@@ -371,12 +377,23 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
             return;
         }
 
-        const vol = volume / 100 || 0;
-        queueMicrotask(() => {
-            setInternalVolume(vol);
+        setOutputVolume(volume);
+    }, [isInitialized, setOutputVolume, volume]);
+
+    useEffect(() => {
+        if (!mpvPlayer || !isInitialized) return;
+        const unregister = registerVenueOutput({
+            pause: mpvPlayer.pause,
+            setGain: (gain) => {
+                venueSwitchGain.current = gain;
+                setOutputVolume(internalVolume.current);
+            },
         });
-        mpvPlayer.volume(volume);
-    }, [isInitialized, volume]);
+        return () => {
+            unregister();
+            venueSwitchGain.current = 1;
+        };
+    }, [isInitialized, setOutputVolume]);
 
     // Update mute status
     useEffect(() => {
@@ -640,18 +657,10 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
 
     useImperativeHandle<MpvPlayerEngineHandle, MpvPlayerEngineHandle>(playerRef, () => ({
         decreaseVolume(by: number) {
-            const newVol = Math.max(0, internalVolume - by / 100);
-            setInternalVolume(newVol);
-            if (mpvPlayer) {
-                mpvPlayer.volume(newVol * 100);
-            }
+            setOutputVolume(Math.max(0, internalVolume.current - by));
         },
         increaseVolume(by: number) {
-            const newVol = Math.min(1, internalVolume + by / 100);
-            setInternalVolume(newVol);
-            if (mpvPlayer) {
-                mpvPlayer.volume(newVol * 100);
-            }
+            setOutputVolume(Math.min(100, internalVolume.current + by));
         },
         pause() {
             if (mpvPlayer) {
@@ -669,11 +678,7 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
             }
         },
         setVolume(vol: number) {
-            const volDecimal = vol / 100 || 0;
-            setInternalVolume(volDecimal);
-            if (mpvPlayer) {
-                mpvPlayer.volume(vol);
-            }
+            setOutputVolume(vol);
         },
         waitForQueueSync() {
             return queueSyncPromiseRef.current;

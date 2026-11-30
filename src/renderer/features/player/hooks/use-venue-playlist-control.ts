@@ -3,6 +3,7 @@ import type { VenueCommand, VenuePlayback, VenuePoll } from '/@/shared/types/ven
 import { useEffect } from 'react';
 
 import { api } from '/@/renderer/api';
+import { switchWithVenueFade } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
 import { useAuthStore } from '/@/renderer/store/auth.store';
 import { replaceAfterCurrentTrack, usePlayerStoreBase } from '/@/renderer/store/player.store';
 import { subscribePlayerProgress, useTimestampStoreBase } from '/@/renderer/store/timestamp.store';
@@ -37,15 +38,23 @@ export function useVenuePlaylistControl(
                 command.kind === 'playlist'
                     ? (await api.controller.getPlaylistSongList({ apiClientProps, query }))?.items
                     : (await api.controller.getAlbumDetail({ apiClientProps, query }))?.songs;
-            const current = snapshot();
-            if (
-                !active() ||
-                !songs?.length ||
-                performance.now() >= deadline ||
-                command.track !== current.track ||
-                command.playback !== current.playback
-            )
-                return 'failed';
+            let checkedState = usePlayerStoreBase.getState();
+            let track = checkedState.getCurrentSong()?._uniqueId ?? '';
+            const isCurrent = () => {
+                const state = usePlayerStoreBase.getState();
+                // Reading the current song walks the queue. Only repeat it when the store changes.
+                if (state !== checkedState) {
+                    checkedState = state;
+                    track = state.getCurrentSong()?._uniqueId ?? '';
+                }
+                return (
+                    active() &&
+                    performance.now() < deadline &&
+                    track === command.track &&
+                    state.player.status === command.playback
+                );
+            };
+            if (!songs?.length || !isCurrent()) return 'failed';
             const items = songs.map((song) =>
                 command.kind === 'playlist'
                     ? {
@@ -58,7 +67,12 @@ export function useVenuePlaylistControl(
             if (command.timing === 'after')
                 return replaceAfterCurrentTrack(items, command.track) ? 'queued' : 'failed';
             const state = usePlayerStoreBase.getState();
-            state.addToQueueByType(items, Play.NOW);
+            const switchQueue = () => state.addToQueueByType(items, Play.NOW);
+            if (command.playback === 'playing') {
+                if (!(await switchWithVenueFade(isCurrent, deadline, switchQueue))) return 'failed';
+            } else {
+                switchQueue();
+            }
             const started = state.getCurrentSong()?._uniqueId;
             return new Promise((resolve) => {
                 const finish = (result: 'playing' | 'unconfirmed') => {
