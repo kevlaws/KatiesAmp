@@ -31,7 +31,10 @@ export interface VenuePoll {
     controlReceipt?: { id: string; status: 'applied' | 'failed' };
     controls?: {
         artist: string;
+        canSkip?: boolean;
         duration: number;
+        fadeNext?: boolean;
+        fading?: boolean;
         queueBlocked: boolean;
         requests: { artist: string; id: string; key: string; name: string }[];
         title: string;

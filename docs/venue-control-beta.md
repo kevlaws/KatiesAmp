@@ -7,7 +7,7 @@ Use the existing `venue-monitor.json` pairing file in the player's application d
 In Venue Monitor, an administrator selects one venue and its player. The Control tab and its APIs are administrator-only for this release. Other staff do not see the feature. Playlist switching keeps its existing permission.
 
 - Search song titles and apply up to five temporary requests. The current track finishes, requests play in the chosen order, and the normal programme resumes. Reordering and removal require applying the edited queue.
-- Play, pause and skip through the existing player controls. Skip is available during playback.
+- Play and pause through the existing player controls. Skip fades to the next track using the player's configured fade duration and curve, including when normal playback is selected. Skip requires active playback and a next track. The player advertises fading Skip support so older beta players cannot receive an abrupt Skip from the updated Monitor page. Pause cancels a fade; other remote commands wait for it to finish.
 - Fade out and pause, or fade back in, over three seconds while retaining the chosen player volume.
 - Set player volume from 0 to 100.
 

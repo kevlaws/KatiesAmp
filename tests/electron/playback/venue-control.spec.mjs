@@ -106,6 +106,7 @@ for (const transitionType of ['normal', 'crossfade'])
                 await expect
                     .poll(() => monitor.current()?.controls?.title)
                     .toBe('Automation Track 1');
+                expect(monitor.current().controls.duration).toBe(120);
                 await monitor.command('volume', { volume: 45 });
                 await expect.poll(() => monitor.current()?.controls.volume).toBe(45);
                 await monitor.command('pause');
@@ -174,8 +175,44 @@ for (const transitionType of ['normal', 'crossfade'])
                     .poll(() => monitor.current()?.controls.requests.map((row) => row.id))
                     .toEqual(['song-5']);
                 await monitor.command('queue', { ids: ['song-5', 'song-6'] });
+                await page.evaluate(() => {
+                    window.venueSkipLevels = [];
+                    window.venueSkipTimer = setInterval(() => {
+                        const audios = [...document.querySelectorAll('audio')];
+                        const level = (id) =>
+                            audios.find(
+                                (audio) =>
+                                    !audio.paused && audio.currentSrc.includes('/' + id + '/'),
+                            )?.volume ?? 0;
+                        window.venueSkipLevels.push({
+                            incoming: level('song-5'),
+                            outgoing: level('song-1'),
+                        });
+                    }, 20);
+                });
                 await monitor.command('skip');
-                await expect(bar.getByText('Automation Track 5', { exact: true })).toBeVisible();
+                expect(monitor.current().controls.fading).toBe(true);
+                await expect(bar.getByText('Automation Track 5', { exact: true })).toBeVisible({
+                    timeout: 12000,
+                });
+                const skipLevels = await page.evaluate(() => {
+                    clearInterval(window.venueSkipTimer);
+                    return window.venueSkipLevels;
+                });
+                const peak = Math.max(...skipLevels.map((row) => row.outgoing));
+                expect(
+                    skipLevels.filter((row) => row.outgoing > 0 && row.incoming > 0).length,
+                ).toBeGreaterThan(3);
+                expect(
+                    skipLevels.some(
+                        (row) =>
+                            row.outgoing > 0 &&
+                            row.outgoing < peak * 0.9 &&
+                            row.incoming > 0 &&
+                            row.incoming < peak * 0.9,
+                    ),
+                ).toBe(true);
+                expect(monitor.current().controls.volume).toBe(45);
                 await expect(bar.getByText('Automation Track 6', { exact: true })).toBeVisible({
                     timeout: 12000,
                 });
@@ -196,6 +233,28 @@ for (const transitionType of ['normal', 'crossfade'])
                             .evaluateAll((rows) => rows.every((audio) => audio.paused)),
                     )
                     .toBe(true);
+            } catch (error) {
+                await test.info().attach('playback-state', {
+                    body: Buffer.from(
+                        JSON.stringify({
+                            audio: await page.locator('audio').evaluateAll((rows) =>
+                                rows.map((audio) => ({
+                                    duration: audio.duration,
+                                    ended: audio.ended,
+                                    error: audio.error?.code,
+                                    paused: audio.paused,
+                                    position: audio.currentTime,
+                                    ready: audio.readyState,
+                                    src: audio.currentSrc,
+                                    volume: audio.volume,
+                                })),
+                            ),
+                            monitor: monitor.current(),
+                        }),
+                    ),
+                    contentType: 'application/json',
+                });
+                throw error;
             } finally {
                 await monitor.close();
             }

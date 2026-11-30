@@ -143,6 +143,11 @@ export function useVenuePlaylistControl(
                 return false;
             if (command.action === 'skip' && state.player.status !== PlayerStatus.PLAYING)
                 return false;
+            if (state.fadeToNextActive && command.action !== 'pause') return false;
+            if (command.action === 'skip') {
+                state.mediaFadeToNext();
+                return usePlayerStoreBase.getState().fadeToNextActive;
+            }
             if (command.action === 'queue') {
                 const songs = await Promise.all(
                     command.ids!.map((id) =>
@@ -178,13 +183,7 @@ export function useVenuePlaylistControl(
                 await new Promise<void>((resolve) => setTimeout(resolve, 3100));
                 return valid() && usePlayerStoreBase.getState().player.status === status;
             }
-            if (command.action === 'play') state.mediaPlay();
-            else state.mediaNext(false);
-            if (
-                command.action === 'skip' &&
-                usePlayerStoreBase.getState().player.status !== PlayerStatus.PLAYING
-            )
-                return true;
+            state.mediaPlay();
             const track = usePlayerStoreBase.getState().getCurrentSong()?._uniqueId;
             return new Promise<boolean>((resolve) => {
                 const done = (ok: boolean) => {
@@ -272,7 +271,10 @@ function controlSnapshot(): NonNullable<VenuePoll['controls']> {
         song = state.getCurrentSong();
     return {
         artist: song?.artistName ?? '',
-        duration: song?.duration ?? 0,
+        canSkip: Boolean(state.getPlayerData().nextSong),
+        duration: (song?.duration ?? 0) / 1000,
+        fadeNext: true,
+        fading: state.fadeToNextActive,
         queueBlocked: state.player.repeat === PlayerRepeat.ONE || state.player.pauseOnNextSongEnd,
         requests: venueRequests()
             .slice(0, 5)
