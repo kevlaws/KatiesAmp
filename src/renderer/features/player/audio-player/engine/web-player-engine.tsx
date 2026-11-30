@@ -397,8 +397,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         offlineRecoveryAttempted2.current = false;
     }, [src1, src2]);
 
-    // When not playing, always pause both players — even during a transition
-    useEffect(() => {
+    const syncActivePlayer = useCallback(() => {
         if (playerStatus !== PlayerStatus.PLAYING) {
             pauseBothPlayers();
             return;
@@ -406,12 +405,29 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         if (isTransitioning) {
             return;
         }
-        if (playerNum === 1) {
-            player2Ref.current?.getInternalPlayer()?.pause();
-        } else {
-            player1Ref.current?.getInternalPlayer()?.pause();
+        const active = (playerNum === 1 ? player1Ref : player2Ref).current?.getInternalPlayer();
+        const inactive = (playerNum === 1 ? player2Ref : player1Ref).current?.getInternalPlayer();
+        inactive?.pause();
+        const source = playerNum === 1 ? src1 : src2;
+        // ReactPlayer can retain its playing flag after a manually pre-started deck is paused.
+        // Reconcile the loaded active audio as ownership passes to the next track.
+        if (
+            source &&
+            active?.paused &&
+            active.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+            active.currentSrc === new URL(source, document.baseURI).href
+        ) {
+            void active.play().catch((error: unknown) => {
+                if (error instanceof Error && error.name === 'AbortError') return;
+                logger.warn('Active audio deck could not start after a track handover', {
+                    error: error instanceof Error ? error.name : 'PlaybackError',
+                    player: playerNum,
+                });
+            });
         }
-    }, [isTransitioning, playerNum, playerStatus, pauseBothPlayers]);
+    }, [isTransitioning, playerNum, playerStatus, pauseBothPlayers, src1, src2]);
+
+    useEffect(syncActivePlayer, [syncActivePlayer]);
 
     useEffect(() => {
         const player1 = player1Ref.current?.getInternalPlayer();
@@ -431,8 +447,9 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 internal.preservesPitch = preservesPitch;
             }
             onStartedPlayer1(player);
+            syncActivePlayer();
         },
-        [onStartedPlayer1, preservesPitch],
+        [onStartedPlayer1, preservesPitch, syncActivePlayer],
     );
 
     const handleOnReadyPlayer2 = useCallback(
@@ -442,8 +459,9 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 internal.preservesPitch = preservesPitch;
             }
             onStartedPlayer2(player);
+            syncActivePlayer();
         },
-        [onStartedPlayer2, preservesPitch],
+        [onStartedPlayer2, preservesPitch, syncActivePlayer],
     );
 
     if (isLoading || !ReactPlayerComponent) {
