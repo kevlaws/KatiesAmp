@@ -638,11 +638,8 @@ export function WebPlayer() {
                 resetTransition();
             },
             onPlayerQueueChange: (queue, previous) => {
-                if (
-                    venueRef.current &&
-                    queue.default === previous.default &&
-                    queue.shuffled === previous.shuffled
-                )
+                // Refreshing a song or album title doesn't change either deck's place in the queue.
+                if (queue.default === previous.default && queue.shuffled === previous.shuffled)
                     return;
                 const wasManualCrossfade = manualCrossfadeActiveRef.current;
                 cancelManualCrossfade();
