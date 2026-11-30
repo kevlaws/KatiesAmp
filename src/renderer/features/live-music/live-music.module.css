@@ -14,6 +14,7 @@
 .full h1 {
     margin: 0;
     font-size: clamp(1.5rem, 3vw, 2.75rem);
+    line-height: 1.2;
 }
 
 .compact {

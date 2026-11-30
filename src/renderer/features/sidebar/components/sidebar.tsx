@@ -46,7 +46,7 @@ import { useImageHashUrl } from '/@/shared/hooks/use-image-hash-url';
 import { ExplicitStatus, LibraryItem } from '/@/shared/types/domain-types';
 import { Platform } from '/@/shared/types/types';
 
-export const Sidebar = ({ showVenueLists }: { showVenueLists: boolean }) => {
+export const Sidebar = () => {
     const { t } = useTranslation();
 
     const translatedSidebarItemMap = useMemo(
@@ -148,7 +148,7 @@ export const Sidebar = ({ showVenueLists }: { showVenueLists: boolean }) => {
                     <SidebarCollectionList />
                     <SidebarAlbumList />
                 </Accordion>
-                {showVenueLists && <SidebarVenueLists />}
+                <SidebarVenueLists />
             </ScrollArea>
             <AnimatePresence initial={false} mode="popLayout">
                 {showImage && <SidebarImage />}

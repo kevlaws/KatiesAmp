@@ -19,11 +19,10 @@ const Sidebar = lazy(() =>
 
 interface LeftSidebarProps {
     isResizing: boolean;
-    showVenueLists: boolean;
     startResizing: (direction: 'left' | 'right', mouseEvent?: MouseEvent) => void;
 }
 
-export const LeftSidebar = ({ isResizing, showVenueLists, startResizing }: LeftSidebarProps) => {
+export const LeftSidebar = ({ isResizing, startResizing }: LeftSidebarProps) => {
     const sidebarRef = useRef<HTMLDivElement | null>(null);
     const collapsed = useAppStore((state) => state.sidebar.collapsed);
 
@@ -38,9 +37,7 @@ export const LeftSidebar = ({ isResizing, showVenueLists, startResizing }: LeftS
                 placement="right"
                 ref={sidebarRef}
             />
-            <Suspense fallback={<></>}>
-                {collapsed ? <CollapsedSidebar /> : <Sidebar showVenueLists={showVenueLists} />}
-            </Suspense>
+            <Suspense fallback={<></>}>{collapsed ? <CollapsedSidebar /> : <Sidebar />}</Suspense>
         </aside>
     );
 };
