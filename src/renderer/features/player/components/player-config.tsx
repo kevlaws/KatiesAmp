@@ -3,6 +3,7 @@ import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { eventEmitter } from '/@/renderer/events/event-emitter';
+import { useCompanionPairing } from '/@/renderer/features/player/audio-player/hooks/use-companion-pairing';
 import {
     getAudioOutputPreference,
     includeUnavailableAudioDevice,
@@ -475,6 +476,7 @@ const TransitionTypeConfig = () => {
 };
 
 const CrossfadeStyleConfig = () => {
+    const paired = useCompanionPairing();
     const status = usePlayerStatus();
     const playbackSettings = usePlaybackSettings();
     const { crossfadeStyle, transitionType } = usePlayerProperties();
@@ -486,9 +488,7 @@ const CrossfadeStyleConfig = () => {
             data={[
                 { label: 'Linear', value: CrossfadeStyle.LINEAR },
                 { label: 'Equal Power', value: CrossfadeStyle.EQUAL_POWER },
-                ...(window.api?.offline?.companionFades
-                    ? [{ label: 'Smart Fades', value: CrossfadeStyle.SMART }]
-                    : []),
+                ...(paired ? [{ label: 'Smart Fades', value: CrossfadeStyle.SMART }] : []),
                 { label: 'S-Curve', value: CrossfadeStyle.S_CURVE },
                 { label: 'Exponential', value: CrossfadeStyle.EXPONENTIAL },
             ]}

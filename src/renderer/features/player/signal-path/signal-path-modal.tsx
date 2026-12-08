@@ -15,6 +15,7 @@ import {
 
 import { useOfflineItemStatus } from '/@/renderer/features/offline/offline-download.store';
 import { useWebPlaybackSource } from '/@/renderer/features/player/audio-player/engine/web-player-engine';
+import { useCompanionPairing } from '/@/renderer/features/player/audio-player/hooks/use-companion-pairing';
 import {
     supportsAudioSinkSelection,
     toAudioSinkId,
@@ -68,6 +69,7 @@ const formatBitDepth = (bitDepth: null | number | undefined) =>
     bitDepth && Number.isFinite(bitDepth) ? `${bitDepth}-bit` : 'Unavailable';
 
 const SignalPathPanelContent = () => {
+    const paired = useCompanionPairing();
     const { t } = useTranslation();
     const song = usePlayerSong();
     const playbackType = usePlaybackType();
@@ -224,7 +226,7 @@ const SignalPathPanelContent = () => {
     const transitionRuntimeAvailable =
         playbackType === PlayerType.LOCAL || playbackType === PlayerType.WEB;
     const smartFades =
-        window.api?.offline?.companionFades &&
+        paired &&
         playbackType === PlayerType.WEB &&
         transitionType === PlayerStyle.CROSSFADE &&
         crossfadeStyle === CrossfadeStyle.SMART;

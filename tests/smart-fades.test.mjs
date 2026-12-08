@@ -52,10 +52,12 @@ test('only paired beta builds read Companion and the exact offline bytes survive
     globalThis.fadeTestApp = app;
     const hooks = registerHooks({
         resolve(specifier, context, next) {
+            if (specifier === './companion-transport')
+                return next('./companion-transport.ts', context);
             return specifier === 'electron'
                 ? {
                       shortCircuit: true,
-                      url: 'data:text/javascript,export const app=globalThis.fadeTestApp',
+                      url: 'data:text/javascript,export const app=globalThis.fadeTestApp;export const safeStorage={}',
                   }
                 : next(specifier, context);
         },

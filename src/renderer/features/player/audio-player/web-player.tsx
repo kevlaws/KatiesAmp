@@ -13,6 +13,7 @@ import {
     WebPlayerEngine,
     WebPlayerEngineHandle,
 } from '/@/renderer/features/player/audio-player/engine/web-player-engine';
+import { useCompanionPairing } from '/@/renderer/features/player/audio-player/hooks/use-companion-pairing';
 import { usePlayerEvents } from '/@/renderer/features/player/audio-player/hooks/use-player-events';
 import {
     getSongSource,
@@ -100,8 +101,9 @@ export function WebPlayer() {
 
     const player1Url = source1?.url;
     const player2Url = source2?.url;
+    const paired = useCompanionPairing();
     const useSmartFades =
-        Boolean(window.api?.offline?.companionFades) &&
+        paired &&
         transitionType === PlayerStyle.CROSSFADE &&
         crossfadeStyle === CrossfadeStyle.SMART;
     const first = useCompanionFade(useSmartFades, player1, source1);
