@@ -13,6 +13,7 @@ import type {
     OfflineRetryRequest,
     OfflineStorageInfo,
 } from '/@/shared/types/offline';
+import type { FadeRecording, FadeRequest } from '/@/shared/types/smart-fades';
 
 import { ipcRenderer } from 'electron';
 
@@ -80,8 +81,11 @@ const syncPlaylist = (request: OfflinePlaylistSyncRequest): Promise<OfflinePlayl
 export const offline = {
     cancelDownload,
     clearDownloadHistory,
+    companionFades: Boolean(ipcRenderer.sendSync('smart-fades-enabled')),
     download,
     downloadBatch,
+    fadeRecording: (request: FadeRequest): Promise<FadeRecording | null> =>
+        ipcRenderer.invoke('smart-fade-recording', request),
     getStorageInfo,
     list,
     listAlbums,

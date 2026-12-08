@@ -52,6 +52,7 @@ interface WebPlayerEngineProps {
     speed?: number;
     src1: string | undefined;
     src2: string | undefined;
+    tightSmartEntry?: boolean;
     trackGainDB1?: number;
     trackGainDB2?: number;
     volume: number;
@@ -468,6 +469,9 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         return <div id="web-player-engine" style={{ display: 'none' }} />;
     }
 
+    // The usual 250 ms progress tick can miss a short quiet tail by nearly a beat.
+    const entryInterval = props.tightSmartEntry ? 35 : 250;
+
     return (
         <div id="web-player-engine" style={{ display: 'none' }}>
             <ReactPlayerComponent
@@ -496,7 +500,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 onReady={handleOnReadyPlayer1}
                 playbackRate={speed || 1}
                 playing={playerNum === 1 && playerStatus === PlayerStatus.PLAYING}
-                progressInterval={isTransitioning ? 10 : 250}
+                progressInterval={isTransitioning ? 10 : playerNum === 1 ? entryInterval : 250}
                 ref={player1Ref}
                 url={src1 || EMPTY_SOURCE}
                 volume={volume1}
@@ -528,7 +532,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 onReady={handleOnReadyPlayer2}
                 playbackRate={speed || 1}
                 playing={playerNum === 2 && playerStatus === PlayerStatus.PLAYING}
-                progressInterval={isTransitioning ? 10 : 250}
+                progressInterval={isTransitioning ? 10 : playerNum === 2 ? entryInterval : 250}
                 ref={player2Ref}
                 url={src2 || EMPTY_SOURCE}
                 volume={volume2}

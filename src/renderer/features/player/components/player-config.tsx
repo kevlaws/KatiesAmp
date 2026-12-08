@@ -486,6 +486,9 @@ const CrossfadeStyleConfig = () => {
             data={[
                 { label: 'Linear', value: CrossfadeStyle.LINEAR },
                 { label: 'Equal Power', value: CrossfadeStyle.EQUAL_POWER },
+                ...(window.api?.offline?.companionFades
+                    ? [{ label: 'Smart Fades', value: CrossfadeStyle.SMART }]
+                    : []),
                 { label: 'S-Curve', value: CrossfadeStyle.S_CURVE },
                 { label: 'Exponential', value: CrossfadeStyle.EXPONENTIAL },
             ]}

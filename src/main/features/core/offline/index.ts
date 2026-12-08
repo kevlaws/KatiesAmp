@@ -13,6 +13,7 @@ import type {
     OfflineRetryRequest,
     OfflineStorageInfo,
 } from '/@/shared/types/offline';
+import type { FadeRequest } from '/@/shared/types/smart-fades';
 
 import { app, BrowserWindow, dialog, ipcMain, net } from 'electron';
 import {
@@ -27,6 +28,8 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
+
+import { companionFadesEnabled, resolveFade } from './smart-fades';
 
 import { store } from '/@/main/features/core/settings';
 import log from '/@/main/logger';
@@ -1264,4 +1267,10 @@ ipcMain.handle(
     'offline-resolve',
     (_event, serverId: string, songId: string, readTrackGain?: boolean) =>
         resolveOfflineSource(serverId, songId, readTrackGain),
+);
+ipcMain.on('smart-fades-enabled', (event) => {
+    event.returnValue = companionFadesEnabled;
+});
+ipcMain.handle('smart-fade-recording', (_event, q: FadeRequest) =>
+    resolveFade(q, async () => (await resolveOfflineSource(q.serverId, q.id))?.filePath),
 );

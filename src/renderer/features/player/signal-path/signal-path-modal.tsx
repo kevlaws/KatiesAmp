@@ -36,7 +36,7 @@ import {
 import { useMpvLoudnessTelemetry } from '/@/renderer/store/loudness-telemetry.store';
 import { type AppIconSelection, Icon } from '/@/shared/components/icon/icon';
 import { LibraryItem } from '/@/shared/types/domain-types';
-import { PlayerStatus, PlayerStyle, PlayerType } from '/@/shared/types/types';
+import { CrossfadeStyle, PlayerStatus, PlayerStyle, PlayerType } from '/@/shared/types/types';
 
 type SignalStageProps = {
     detail?: string;
@@ -223,15 +223,24 @@ const SignalPathPanelContent = () => {
                 : 'Live applied gain · no ReplayGain metadata adjustment.';
     const transitionRuntimeAvailable =
         playbackType === PlayerType.LOCAL || playbackType === PlayerType.WEB;
+    const smartFades =
+        window.api?.offline?.companionFades &&
+        playbackType === PlayerType.WEB &&
+        transitionType === PlayerStyle.CROSSFADE &&
+        crossfadeStyle === CrossfadeStyle.SMART;
     const mixerValue = !transitionRuntimeAvailable
         ? 'Unavailable'
         : transitionType === PlayerStyle.CROSSFADE
-          ? `Crossfade · ${crossfadeDuration}s`
+          ? smartFades
+              ? `Smart Fades · up to ${crossfadeDuration}s`
+              : `Crossfade · ${crossfadeDuration}s`
           : 'Normal transition';
     const mixerDetail = !transitionRuntimeAvailable
         ? 'The remote playback engine does not report its transition path.'
         : transitionType === PlayerStyle.CROSSFADE
-          ? `${String(crossfadeStyle).replaceAll('_', ' ')} curve`
+          ? smartFades
+              ? 'Overlap follows the outgoing and incoming recordings.'
+              : `${String(crossfadeStyle).replaceAll('_', ' ')} curve`
           : 'One playback source is active at a time.';
     const eqValue = !dspRuntimeAvailable
         ? 'Unavailable'
