@@ -21,6 +21,10 @@ const MAX_NETWORK_RETRIES = 1;
 const NETWORK_RETRY_DELAY_MS = 500;
 
 const isNetworkError = (error: any): boolean => {
+    const status = error?.response?.status;
+    if (status === 408 || status === 429 || (status >= 500 && status < 600)) {
+        return true;
+    }
     const message =
         error.message && typeof error.message === 'string' ? (error.message as string) : null;
     const messageLower = message?.toLowerCase();

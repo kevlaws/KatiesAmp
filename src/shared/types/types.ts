@@ -111,6 +111,7 @@ export enum CrossfadeStyle {
     EXPONENTIAL = 'exponential',
     LINEAR = 'linear',
     S_CURVE = 'sCurve',
+    SMART = 'smart',
 }
 
 export enum FontType {
