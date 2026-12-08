@@ -28,7 +28,7 @@ test('hard endings, protected openings and missing analysis use the final decay'
 
 test('only paired beta builds read Companion and the exact offline bytes survive a restart', async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'katiesamp-fade-test-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
+    t.after(() => rm(directory, { force: true, recursive: true }));
     const mediaUrl = 'http://library.test';
     const endpoint = 'http://127.0.0.1:47831';
     const file = join(directory, 'download');
@@ -37,11 +37,11 @@ test('only paired beta builds read Companion and the exact offline bytes survive
         .update(await readFile(file))
         .digest('hex');
     const edges = {
-        version: 1,
-        size: 13,
         duration: 180,
         intro: bins(40, -30),
+        size: 13,
         tail: bins(40, -35),
+        version: 1,
     };
     const app = {
         getPath: () => directory,
@@ -54,8 +54,8 @@ test('only paired beta builds read Companion and the exact offline bytes survive
         resolve(specifier, context, next) {
             return specifier === 'electron'
                 ? {
-                      url: 'data:text/javascript,export const app=globalThis.fadeTestApp',
                       shortCircuit: true,
+                      url: 'data:text/javascript,export const app=globalThis.fadeTestApp',
                   }
                 : next(specifier, context);
         },
@@ -67,15 +67,15 @@ test('only paired beta builds read Companion and the exact offline bytes survive
     Object.assign(process.env, {
         KATIESAMP_FADE_COMPANION: endpoint,
         KATIESAMP_FADE_MEDIA_URL: mediaUrl,
-        KATIESAMP_FADE_SERVER_UUID: 'test-server',
         KATIESAMP_FADE_READER: 'synthetic-reader',
+        KATIESAMP_FADE_SERVER_UUID: 'test-server',
     });
     let online = true;
     let protectIntro = true;
     let tick;
     t.mock.method(globalThis, 'setInterval', (fn) => {
         tick = fn;
-        return { unref() {} };
+        return { unref: () => undefined };
     });
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         assert.equal(url.origin, endpoint);
@@ -85,15 +85,15 @@ test('only paired beta builds read Companion and the exact offline bytes survive
         return Response.json({
             items: [
                 {
-                    type: 'upsert',
                     track: {
-                        id: 'companion-id',
+                        analysis: { smartFades: edges },
                         availability: 'available',
                         contentSha256: hash,
-                        analysis: { smartFades: edges },
+                        externalReferences: [{ itemId: 'song', serverId: 'test-server' }],
+                        id: 'companion-id',
                         protectIntro,
-                        externalReferences: [{ serverId: 'test-server', itemId: 'song' }],
                     },
+                    type: 'upsert',
                 },
             ],
             nextCursor: String(protectIntro),
@@ -105,12 +105,12 @@ test('only paired beta builds read Companion and the exact offline bytes survive
     app.getVersion = () => '1.0.0-beta.1';
     const { resolveFade } = await import(bridge + '?beta');
     const request = {
-        serverUrl: mediaUrl,
-        serverId: 'player-server',
+        duration: 180000,
         id: 'song',
         offline: false,
+        serverId: 'player-server',
+        serverUrl: mediaUrl,
         size: 13,
-        duration: 180000,
     };
     async function waitForChoice(expected) {
         for (let i = 0; i < 150; i++) {
