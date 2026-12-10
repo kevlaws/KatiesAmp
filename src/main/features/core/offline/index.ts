@@ -13,6 +13,7 @@ import type {
     OfflineRetryRequest,
     OfflineStorageInfo,
 } from '/@/shared/types/offline';
+import type { FadeRequest } from '/@/shared/types/smart-fades';
 
 import { app, BrowserWindow, dialog, ipcMain, net } from 'electron';
 import {
@@ -27,6 +28,9 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
+
+import { parseCompanionPairing } from './companion-transport';
+import { pairCompanion, pairingStatus, resolveFade } from './smart-fades';
 
 import { store } from '/@/main/features/core/settings';
 import log from '/@/main/logger';
@@ -1264,4 +1268,22 @@ ipcMain.handle(
     'offline-resolve',
     (_event, serverId: string, songId: string, readTrackGain?: boolean) =>
         resolveOfflineSource(serverId, songId, readTrackGain),
+);
+ipcMain.on('companion-pairing-status', (event) => {
+    event.returnValue = pairingStatus();
+});
+ipcMain.handle('companion-review-code', (_event, code: unknown) => {
+    const { fingerprint, url } = parseCompanionPairing(code);
+    return { endpoint: url, fingerprint };
+});
+ipcMain.handle('companion-pair-player', (event, code: unknown, media: unknown) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame)
+        throw new Error('Open KatiesAmp Settings to pair.');
+    return pairCompanion(code, media);
+});
+ipcMain.on('smart-fades-enabled', (event) => {
+    event.returnValue = pairingStatus().paired;
+});
+ipcMain.handle('smart-fade-recording', (_event, q: FadeRequest) =>
+    resolveFade(q, async () => (await resolveOfflineSource(q.serverId, q.id))?.filePath),
 );

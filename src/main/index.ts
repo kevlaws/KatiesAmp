@@ -198,16 +198,24 @@ if (isLinux() && !process.argv.some((a) => a.startsWith('--password-store='))) {
 
 let mainWindow: BrowserWindow | null = null;
 
-ipcMain.handle('venue-control-poll', async (event, input) => {
-    if (
-        !mainWindow ||
-        event.sender !== mainWindow.webContents ||
-        event.senderFrame !== event.sender.mainFrame
-    ) {
-        throw new Error('Unexpected playlist control sender');
-    }
-    return pollVenueMonitor(input);
+// A saved pairing or an update-channel preference must never activate controls on stable.
+const venueControlEnabled = /^\d+\.\d+\.\d+-beta\.\d+$/.test(app.getVersion());
+ipcMain.on('venue-control-available', (event) => {
+    event.returnValue = venueControlEnabled;
 });
+if (venueControlEnabled) {
+    ipcMain.handle('venue-control-poll', async (event, input) => {
+        if (
+            !mainWindow ||
+            event.sender !== mainWindow.webContents ||
+            event.senderFrame !== event.sender.mainFrame
+        ) {
+            throw new Error('Unexpected playlist control sender');
+        }
+        return pollVenueMonitor(input);
+    });
+}
+
 let tray: null | Tray = null;
 let exitFromTray = false;
 let forceQuit = false;

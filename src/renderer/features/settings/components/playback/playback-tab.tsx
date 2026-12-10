@@ -2,6 +2,8 @@ import isElectron from 'is-electron';
 import { lazy, memo, Suspense, useMemo } from 'react';
 import { shallow } from 'zustand/shallow';
 
+import { CompanionSettings } from './companion-settings';
+
 import { AudioSettings } from '/@/renderer/features/settings/components/playback/audio-settings';
 import { EqSettings } from '/@/renderer/features/settings/components/playback/eq-settings';
 import { PlayerFilterSettings } from '/@/renderer/features/settings/components/playback/player-filter-settings';
@@ -35,6 +37,7 @@ export const PlaybackTab = memo(() => {
 
     return (
         <Stack gap="md">
+            <CompanionSettings />
             <AudioSettings />
             <Suspense fallback={<></>}>{hasFancyAudio && <MpvSettings />}</Suspense>
             <EqSettings />

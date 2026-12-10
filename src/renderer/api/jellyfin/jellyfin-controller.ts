@@ -1839,7 +1839,10 @@ export const JellyfinController: InternalControllerEndpoint = {
         });
 
         if (res.status !== 200) {
-            throw new Error('Failed to get user info');
+            // Retain Jellyfin's status so a temporary outage preserves the offline login.
+            throw Object.assign(new Error('Failed to get user info'), {
+                response: { status: res.status },
+            });
         }
 
         return {

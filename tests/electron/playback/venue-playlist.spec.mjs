@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 
 import { expect, getSongCell, login, navigateTo, test } from '../fixtures/katiesamp-test.mjs';
 
+test.use({ appVersion: '1.20.0-beta.8' });
+
 async function localMonitor({ deviceId }) {
     let current, pending, receipt;
     const server = createServer(async (req, res) => {

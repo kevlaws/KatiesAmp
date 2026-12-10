@@ -43,11 +43,14 @@ jobs:
             WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
             WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         steps:
-            - name: Require the development branch
+            - name: Verify the release source and channel
               shell: pwsh
+              env:
+                  CHANNEL: ${{ inputs.channel }}
               run: |
-                  if ('${{ github.ref_name }}' -ne 'development') {
-                      throw 'Releases must be started from the development branch.'
+                  $smartFadesBeta = $env:GITHUB_REF -eq 'refs/heads/beta/smart-fades' -and $env:CHANNEL -eq 'beta'
+                  if ($env:GITHUB_REF -ne 'refs/heads/development' -and -not $smartFadesBeta) {
+                      throw 'Use development for releases. The Smart Fades branch can publish only to the beta channel.'
                   }
 
             - name: Check out repository

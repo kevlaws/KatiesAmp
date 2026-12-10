@@ -13,6 +13,11 @@ import type {
     OfflineRetryRequest,
     OfflineStorageInfo,
 } from '/@/shared/types/offline';
+import type {
+    CompanionPairingStatus,
+    FadeRecording,
+    FadeRequest,
+} from '/@/shared/types/smart-fades';
 
 import { ipcRenderer } from 'electron';
 
@@ -80,19 +85,27 @@ const syncPlaylist = (request: OfflinePlaylistSyncRequest): Promise<OfflinePlayl
 export const offline = {
     cancelDownload,
     clearDownloadHistory,
+    companionFades: Boolean(ipcRenderer.sendSync('smart-fades-enabled')),
     download,
     downloadBatch,
+    fadeRecording: (request: FadeRequest): Promise<FadeRecording | null> =>
+        ipcRenderer.invoke('smart-fade-recording', request),
     getStorageInfo,
     list,
     listAlbums,
     listDownloadTasks,
     listPlaylists,
     onDownloadProgress,
+    pairCompanion: (code: string, media: string): Promise<CompanionPairingStatus> =>
+        ipcRenderer.invoke('companion-pair-player', code, media),
+    pairingStatus: (): CompanionPairingStatus => ipcRenderer.sendSync('companion-pairing-status'),
     remove,
     removeAlbum,
     removePlaylist,
     resolve,
     retryDownload,
+    reviewCompanion: (code: string): Promise<{ endpoint: string; fingerprint: string }> =>
+        ipcRenderer.invoke('companion-review-code', code),
     selectStorageDirectory,
     setStorageDirectory,
     syncAlbum,
