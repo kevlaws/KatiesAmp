@@ -1,4 +1,9 @@
-export type Plan = { overlap: number; protected: boolean; tightEntry: boolean };
+export type Plan = {
+    introOnset?: number;
+    overlap: number;
+    protected: boolean;
+    tightEntry: boolean;
+};
 // The local catalogue contains one loudness estimate per 100 ms, after track levelling.
 export type TrackEdges = { duration: number; intro: number[]; protect?: boolean; tail: number[] };
 type IncomingTrack = { duration: number; intro?: number[]; protect?: boolean };
@@ -43,13 +48,18 @@ export function planSmartTransition(
         incoming.protect ??
         (firstSecond >= -35 && firstSecond < -26 && opening >= firstSecond + 2.5);
     if (protect || abrupt) {
+        // The final 12 seconds of a long fade can already be inaudible in the room.
+        // Reference the full analysed ending for a protected handover into that decay.
         const ending = percentile(tail.slice(-120), 0.85);
-        const lastHit = tail.findLastIndex((db) => db >= Math.max(-48, ending - 8));
+        const foreground = protect && !abrupt ? Math.min(-24, percentile(tail, 0.85) - 8) : -48;
+        const lastHit = tail.findLastIndex((db) => db >= Math.max(-48, ending - 8, foreground));
         const firstNote = head.findIndex((db) => db >= Math.min(-36, Math.max(-48, opening - 16)));
         if (lastHit < 0 || firstNote < 0) return endToStart;
-        const bins = tail.length - 1 - lastHit + Math.min(firstNote, 10) + (protect ? 0 : 1);
+        const leadIn = protect ? firstNote : Math.min(firstNote, 10);
+        const bins = tail.length - 1 - lastHit + leadIn + (protect ? 0 : 1);
         if (!bins) return endToStart;
         return {
+            ...(protect && firstNote > 0 ? { introOnset: firstNote / 10 } : {}),
             overlap: Math.min(analysedLimit, bins) / 10,
             protected: protect,
             tightEntry: true,
@@ -71,6 +81,11 @@ export function planSmartTransition(
         if (fits) return { overlap: count / 10, protected: false, tightEntry: false };
     }
     return endToStart;
+}
+
+export function protectedOutroGain(introTime: number, introOnset = 0) {
+    const audibleTime = Math.max(0, introTime - introOnset);
+    return 10 ** ((-9 * Math.min(1, audibleTime / 0.25)) / 20);
 }
 
 function percentile(values: number[], fraction: number) {

@@ -7,7 +7,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { planSmartTransition } from '../src/renderer/features/player/audio-player/utils/smart-transition.ts';
+import {
+    planSmartTransition,
+    protectedOutroGain,
+} from '../src/renderer/features/player/audio-player/utils/smart-transition.ts';
 
 const bins = (count, level) => Array(count).fill(level);
 const ending = { duration: 120, intro: [], tail: [...bins(180, -20), ...bins(100, -55)] };
@@ -24,6 +27,36 @@ test('hard endings, protected openings and missing analysis use the final decay'
     assert.equal(planSmartTransition(undefined, opening).overlap, 0);
     assert.equal(planSmartTransition(ending, opening, 3).overlap, 3);
     assert.ok(planSmartTransition(ending, { ...opening, duration: 4 }).overlap <= 2);
+});
+
+test('a protected intro reaches the audible part of a long fade before the outgoing level drops', () => {
+    const fade = Array.from({ length: 200 }, (_, i) => -18 - i * 0.28);
+    const tail = [...bins(80, -18), ...fade];
+    const intro = [...bins(14, -90), ...bins(266, -20)];
+    const plan = planSmartTransition(
+        { duration: 225, intro: [], tail },
+        { duration: 143, intro, protect: true },
+    );
+    assert.equal(plan.protected, true);
+    assert.equal(plan.introOnset, 1.4);
+    const firstAudibleBin = tail.length - Math.round((plan.overlap - plan.introOnset) * 10);
+    assert.ok(tail[firstAudibleBin] > -28 && tail[firstAudibleBin] < -24);
+    assert.equal(protectedOutroGain(1.3, plan.introOnset), 1);
+    assert.ok(Math.abs(20 * Math.log10(protectedOutroGain(1.7, plan.introOnset)) + 9) < 0.001);
+    const lateHit = tail.with(-6, -15);
+    const hardEnding = planSmartTransition(
+        { duration: 225, intro: [], tail: lateHit },
+        { duration: 143, intro, protect: true },
+    );
+    assert.equal(hardEnding.overlap, 1.9);
+    assert.equal(
+        planSmartTransition(
+            { duration: 225, intro: [], tail },
+            { duration: 143, intro, protect: true },
+            5,
+        ).overlap,
+        5,
+    );
 });
 
 test('only paired beta builds read Companion and the exact offline bytes survive a restart', async (t) => {

@@ -6,7 +6,11 @@ import { useTranslation } from 'react-i18next';
 
 import { playerHandoff } from './engine/player-handoff';
 import { useCompanionFade } from './hooks/use-companion-fade';
-import { planSmartTransition, type Plan as SmartTransitionPlan } from './utils/smart-transition';
+import {
+    planSmartTransition,
+    protectedOutroGain,
+    type Plan as SmartTransitionPlan,
+} from './utils/smart-transition';
 
 import { eventEmitter } from '/@/renderer/events/event-emitter';
 import {
@@ -1277,11 +1281,11 @@ function crossfadeHandler(args: {
     const progress = (transitionSettings.duration - timeLeft) / transitionSettings.duration;
 
     // Make room for the first word by lowering only the outgoing decay.
-    // Use the incoming media clock so its leading silence counts toward the ramp.
+    // Keep the outgoing track at its natural level during any silent lead-in.
     let outgoingVolume = volume;
     if (smartPlan?.protected) {
         const introTime = nextPlayer.ref?.getInternalPlayer()?.currentTime ?? 0;
-        const tailGain = 10 ** ((-9 * Math.min(1, introTime / 0.25)) / 20);
+        const tailGain = protectedOutroGain(introTime, smartPlan.introOnset);
         // The engine squares the volume control before setting media gain.
         outgoingVolume *= Math.sqrt(tailGain);
     }
