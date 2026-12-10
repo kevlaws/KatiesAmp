@@ -1273,7 +1273,6 @@ ipcMain.on('companion-pairing-status', (event) => {
     event.returnValue = pairingStatus();
 });
 ipcMain.handle('companion-review-code', (_event, code: unknown) => {
-    if (!pairingStatus().available) throw new Error('Pairing is only available in the beta.');
     const { fingerprint, url } = parseCompanionPairing(code);
     return { endpoint: url, fingerprint };
 });

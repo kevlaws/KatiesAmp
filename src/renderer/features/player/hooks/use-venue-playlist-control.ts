@@ -30,7 +30,8 @@ export function useVenuePlaylistControl(
     userId?: null | string,
 ) {
     useEffect(() => {
-        if (!enabled || !serverId || !userId || !window.api?.venueControl) return;
+        const venueControl = window.api?.venueControl;
+        if (!enabled || !serverId || !userId || !venueControl) return;
         const { currentServer, deviceId } = useAuthStore.getState();
         if (currentServer?.type !== ServerType.JELLYFIN) return;
         const controller = new AbortController();
@@ -211,12 +212,12 @@ export function useVenuePlaylistControl(
             });
         }
 
-        async function poll() {
+        const poll = async () => {
             if (!active()) return;
             let delay = 3000;
             try {
                 const start = performance.now();
-                const response = await window.api.venueControl({
+                const response = await venueControl({
                     controlReceipt,
                     controls: [PlayerType.LOCAL, PlayerType.WEB].includes(
                         useSettingsStore.getState().playback.type,
@@ -256,7 +257,7 @@ export function useVenuePlaylistControl(
                 delay = 5000;
             }
             if (active()) timer = setTimeout(poll, delay);
-        }
+        };
         void poll();
         return () => {
             controller.abort();

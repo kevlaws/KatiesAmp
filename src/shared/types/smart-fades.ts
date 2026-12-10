@@ -6,7 +6,6 @@ export type CompanionEdges = {
     version: number;
 };
 export type CompanionPairingStatus = {
-    available: boolean;
     endpoint?: string;
     error?: string;
     lastSync?: number;

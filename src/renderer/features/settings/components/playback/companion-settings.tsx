@@ -16,11 +16,11 @@ export function CompanionSettings() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     useEffect(() => {
-        if (!status?.available || !api) return;
+        if (!status?.paired || !api) return;
         const timer = window.setInterval(() => setStatus(api.pairingStatus()), 10000);
         return () => window.clearInterval(timer);
-    }, [api, status?.available]);
-    if (!status?.available || !server || !api) return null;
+    }, [api, status?.paired]);
+    if (!status || !server || !api) return null;
     const connect = async () => {
         setError('');
         setBusy(true);

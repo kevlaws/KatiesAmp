@@ -35,8 +35,11 @@ const api = {
     offline,
     remote,
     utils,
-    venueControl: (input: VenuePoll): Promise<VenueReply> =>
-        ipcRenderer.invoke('venue-control-poll', input),
+    venueControl:
+        ipcRenderer.sendSync('venue-control-available') === true
+            ? (input: VenuePoll): Promise<VenueReply> =>
+                  ipcRenderer.invoke('venue-control-poll', input)
+            : undefined,
     visualizer,
 };
 

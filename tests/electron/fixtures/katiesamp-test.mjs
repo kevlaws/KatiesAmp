@@ -1,6 +1,6 @@
 import { test as base, _electron as electron, expect } from '@playwright/test';
 import electronPath from 'electron';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,15 +10,15 @@ import { startMockJellyfin } from './mock-jellyfin.mjs';
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(currentDirectory, '../../..');
-export const packageVersion = JSON.parse(
-    readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
-).version;
+const manifest = JSON.parse(readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
+export const packageVersion = manifest.version;
 
 const isExpectedMediaCancellation = (message) =>
     message.startsWith('The play() request was interrupted by a new load request.') ||
     message.startsWith('The play() request was interrupted by a call to pause().');
 
 export const launchKatiesAmp = ({
+    appVersion = packageVersion,
     mockJellyfin,
     serverLock = 'true',
     useBrandedServerDefaults = false,
@@ -26,7 +26,23 @@ export const launchKatiesAmp = ({
 }) => {
     const packagedExecutablePath = process.env.KATIESAMP_EXECUTABLE_PATH;
     const args = [`--user-data-dir=${userDataDirectory}`];
-    if (!packagedExecutablePath) args.push(repositoryRoot);
+    if (!packagedExecutablePath) {
+        // Exercise both release channels through Electron's real app.getVersion().
+        if (appVersion !== packageVersion) {
+            const testManifest = {
+                main: path.resolve(repositoryRoot, manifest.main),
+                name: manifest.name,
+                version: appVersion,
+            };
+            writeFileSync(
+                path.join(userDataDirectory, 'package.json'),
+                JSON.stringify(testManifest),
+            );
+            args.push(userDataDirectory);
+        } else {
+            args.push(repositoryRoot);
+        }
+    }
 
     const environment = {
         ...process.env,
@@ -54,12 +70,14 @@ export const launchKatiesAmp = ({
 };
 
 export const test = base.extend({
+    appVersion: [packageVersion, { option: true }],
     electronApp: async (
-        { mockJellyfin, serverLock, useBrandedServerDefaults, userDataDirectory },
+        { appVersion, mockJellyfin, serverLock, useBrandedServerDefaults, userDataDirectory },
         use,
     ) => {
         const launchStartedAt = performance.now();
         const electronApp = await launchKatiesAmp({
+            appVersion,
             mockJellyfin,
             serverLock,
             useBrandedServerDefaults,

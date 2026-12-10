@@ -9,7 +9,6 @@ import { z } from 'zod';
 
 import { companionRequest, parseCompanionPairing } from './companion-transport';
 
-export const pairingAvailable = !app.isPackaged || /-beta(?:[.]|$)/.test(app.getVersion());
 type Connection = {
     certificate?: string;
     endpoint: string;
@@ -27,7 +26,7 @@ const legacy = {
 let active: ReturnType<typeof createSession> | undefined;
 let loaded = false;
 let pairingBusy = false;
-export let companionFadesEnabled = false;
+let refreshTimer: NodeJS.Timeout | undefined;
 
 type Change = {
     track: {
@@ -46,15 +45,19 @@ type Index = {
     cursor: string;
     files: Record<string, FileEntry>;
 };
-if (pairingAvailable)
-    void app.whenReady().then(() => {
-        restore();
-        active?.refresh();
-        setInterval(() => active?.refresh(), 10000).unref();
-    });
+function startSync() {
+    if (!active) return;
+    active.refresh();
+    refreshTimer ??= setInterval(() => active?.refresh(), 10000).unref();
+}
+
+void app.whenReady().then(() => {
+    restore();
+    startSync();
+});
 
 export async function pairCompanion(code: unknown, media: unknown) {
-    if (!pairingAvailable || pairingBusy) throw new Error('Pairing is unavailable.');
+    if (pairingBusy) throw new Error('Pairing is already in progress.');
     if (typeof media !== 'string') throw new Error('Sign in to the music library first.');
     const library = new URL(media);
     if (
@@ -95,8 +98,7 @@ export async function pairCompanion(code: unknown, media: unknown) {
         await fs.rename(path + '.tmp', path);
         await active?.settle();
         active = createSession(saved);
-        companionFadesEnabled = true;
-        active.refresh();
+        startSync();
         return pairingStatus();
     } finally {
         pairingBusy = false;
@@ -105,7 +107,6 @@ export async function pairCompanion(code: unknown, media: unknown) {
 export function pairingStatus() {
     restore();
     return {
-        available: pairingAvailable,
         endpoint: active?.endpoint,
         error: active?.lastError(),
         lastSync: active?.lastSync(),
@@ -113,7 +114,7 @@ export function pairingStatus() {
     };
 }
 function restore() {
-    if (loaded || !pairingAvailable) return;
+    if (loaded) return;
     loaded = true;
     try {
         if (existsSync(connectionFile())) {
@@ -122,6 +123,7 @@ function restore() {
             ) as Connection;
             active = createSession(saved);
         } else if (
+            (!app.isPackaged || app.getVersion().includes('-beta.')) &&
             legacy.endpoint &&
             /^http:\/\/127\.0\.0\.1:\d+$/.test(legacy.endpoint) &&
             legacy.reader &&
@@ -133,7 +135,6 @@ function restore() {
     } catch {
         /* A lost Windows profile key requires re-pairing. */
     }
-    companionFadesEnabled = Boolean(active);
 }
 const empty = (): Index => ({ byHash: {}, cursor: '', files: {} });
 export async function resolveFade(

@@ -59,11 +59,13 @@ test('a protected intro reaches the audible part of a long fade before the outgo
     );
 });
 
-test('only paired beta builds read Companion and the exact offline bytes survive a restart', async (t) => {
+test('stable pairs once, syncs Protect Intro and reuses exact offline bytes after a restart', async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'katiesamp-fade-test-'));
     t.after(() => rm(directory, { force: true, recursive: true }));
     const mediaUrl = 'http://library.test';
-    const endpoint = 'http://127.0.0.1:47831';
+    const endpoint = 'https://192.168.1.10:47832';
+    const serverId = '90ab91de-56d5-425e-b767-665d489ccbbc';
+    const reader = 'a'.repeat(64);
     const file = join(directory, 'download');
     await writeFile(file, 'existing-copy');
     const hash = createHash('sha256')
@@ -78,53 +80,83 @@ test('only paired beta builds read Companion and the exact offline bytes survive
     };
     const app = {
         getPath: () => directory,
-        getVersion: () => '1.0.0',
+        getVersion: () => '1.20.0',
         isPackaged: true,
         whenReady: () => Promise.resolve(),
     };
-    globalThis.fadeTestApp = app;
+    const safeStorage = {
+        decryptString: (value) => value.toString(),
+        encryptString: (value) => Buffer.from(value),
+        isEncryptionAvailable: () => true,
+    };
+    globalThis.fadeTestElectron = { app, safeStorage };
+    globalThis.fadeTestTransport = {
+        companionRequest: async (url, token, certificate, method) => {
+            assert.equal(certificate, 'test-cert');
+            if (method === 'POST') {
+                assert.equal(url, endpoint + '/api/v1/pair');
+                assert.equal(token, 'single-use');
+                return { serverId, token: reader };
+            }
+            assert.equal(new URL(url).origin, endpoint);
+            assert.equal(token, reader);
+            return changes();
+        },
+        parseCompanionPairing: () => ({
+            certificate: 'test-cert',
+            ticket: 'single-use',
+            url: endpoint,
+        }),
+    };
     const hooks = registerHooks({
         resolve(specifier, context, next) {
             if (specifier === './companion-transport')
-                return next('./companion-transport.ts', context);
+                return {
+                    shortCircuit: true,
+                    url: 'data:text/javascript,export const { companionRequest, parseCompanionPairing } = globalThis.fadeTestTransport',
+                };
             return specifier === 'electron'
                 ? {
                       shortCircuit: true,
-                      url: 'data:text/javascript,export const app=globalThis.fadeTestApp;export const safeStorage={}',
+                      url: 'data:text/javascript,export const { app, safeStorage } = globalThis.fadeTestElectron',
                   }
                 : next(specifier, context);
         },
     });
     t.after(() => {
         hooks.deregister();
-        delete globalThis.fadeTestApp;
+        delete globalThis.fadeTestElectron;
+        delete globalThis.fadeTestTransport;
     });
     Object.assign(process.env, {
-        KATIESAMP_FADE_COMPANION: endpoint,
+        KATIESAMP_FADE_COMPANION: 'http://127.0.0.1:47831',
         KATIESAMP_FADE_MEDIA_URL: mediaUrl,
         KATIESAMP_FADE_READER: 'synthetic-reader',
-        KATIESAMP_FADE_SERVER_UUID: 'test-server',
+        KATIESAMP_FADE_SERVER_UUID: serverId,
     });
     let online = true;
     let protectIntro = true;
     let tick;
     t.mock.method(globalThis, 'setInterval', (fn) => {
         tick = fn;
-        return { unref: () => undefined };
+        return { unref: () => ({}) };
     });
     t.mock.method(globalThis, 'fetch', async (url, options) => {
-        assert.equal(url.origin, endpoint);
+        assert.equal(url.origin, 'http://127.0.0.1:47831');
         assert.equal(options.redirect, 'error');
         assert.equal(options.headers.Authorization, 'Bearer synthetic-reader');
+        return Response.json(changes());
+    });
+    function changes() {
         if (!online) throw new Error('Offline');
-        return Response.json({
+        return {
             items: [
                 {
                     track: {
                         analysis: { smartFades: edges },
                         availability: 'available',
                         contentSha256: hash,
-                        externalReferences: [{ itemId: 'song', serverId: 'test-server' }],
+                        externalReferences: [{ itemId: 'song', serverId }],
                         id: 'companion-id',
                         protectIntro,
                     },
@@ -132,13 +164,13 @@ test('only paired beta builds read Companion and the exact offline bytes survive
                 },
             ],
             nextCursor: String(protectIntro),
-        });
-    });
+        };
+    }
     const bridge = '../src/main/features/core/offline/smart-fades.ts';
-    assert.equal((await import(bridge + '?stable')).companionFadesEnabled, false);
+    const { pairCompanion, pairingStatus, resolveFade } = await import(bridge + '?stable');
+    assert.equal(pairingStatus().paired, false);
     assert.equal(tick, undefined);
-    app.getVersion = () => '1.0.0-beta.1';
-    const { resolveFade } = await import(bridge + '?beta');
+    assert.equal((await pairCompanion('test-code', mediaUrl)).paired, true);
     const request = {
         duration: 180000,
         id: 'song',
@@ -165,6 +197,7 @@ test('only paired beta builds read Companion and the exact offline bytes survive
     assert.equal((await waitForChoice(false)).hash, hash);
     online = false;
     const restarted = await import(bridge + '?offline');
+    assert.equal(restarted.pairingStatus().paired, true);
     const offline = { ...request, offline: true };
     assert.equal((await restarted.resolveFade(offline, async () => file)).hash, hash);
     await writeFile(file, 'replaced-copy');
@@ -176,4 +209,14 @@ test('only paired beta builds read Companion and the exact offline bytes survive
         ),
         null,
     );
+
+    // An older beta test profile may still use the loopback reader.
+    online = true;
+    app.getVersion = () => '1.20.0-beta.8';
+    const betaDirectory = await mkdtemp(join(directory, 'beta-'));
+    app.getPath = () => betaDirectory;
+    const beta = await import(bridge + '?beta');
+    assert.equal(beta.pairingStatus().endpoint, 'http://127.0.0.1:47831');
+    await t.waitFor(() => assert.ok(beta.pairingStatus().lastSync));
+    assert.equal((await beta.resolveFade(request, async () => undefined)).hash, hash);
 });
