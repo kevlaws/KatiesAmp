@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Outlet } from 'react-router';
 
 import { useAutomaticAlbumDownloads } from '/@/renderer/features/offline/hooks/use-automatic-album-downloads';
+import { useJellyfinFadeSync } from '/@/renderer/features/player/audio-player/hooks/use-jellyfin-fades';
 import { useVenuePlaylistControl } from '/@/renderer/features/player/hooks/use-venue-playlist-control';
 import { useOfflinePlaylistSync } from '/@/renderer/features/playlists/hooks/use-offline-playlist-sync';
 import { useServerLibraryAccessSync } from '/@/renderer/features/shared/hooks/use-server-library-controls';
@@ -19,6 +20,7 @@ export const AuthenticationOutlet = () => {
     const serverId = useCurrentServerId();
     const { userId } = useIsAdmin();
     useVenuePlaylistControl(authState === AuthState.VALID, serverId, userId);
+    useJellyfinFadeSync(authState === AuthState.VALID);
     useAutomaticAlbumDownloads({
         enabled: authState === AuthState.VALID && automaticAlbumDownloads.enabled,
         endTime: automaticAlbumDownloads.endTime,

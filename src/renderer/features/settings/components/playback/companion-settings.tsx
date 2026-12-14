@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { announceCompanionPairing } from '/@/renderer/features/player/audio-player/hooks/use-companion-pairing';
+import { useJellyfinFades } from '/@/renderer/features/player/audio-player/hooks/use-jellyfin-fades';
 import { SettingsSection } from '/@/renderer/features/settings/components/settings-section';
 import { useCurrentServer } from '/@/renderer/store';
 import { Button } from '/@/shared/components/button/button';
@@ -9,6 +10,7 @@ import { TextInput } from '/@/shared/components/text-input/text-input';
 
 export function CompanionSettings() {
     const server = useCurrentServer();
+    const library = useJellyfinFades();
     const api = window.api?.offline;
     const [status, setStatus] = useState(() => api?.pairingStatus?.());
     const [code, setCode] = useState('');
@@ -21,6 +23,33 @@ export function CompanionSettings() {
         return () => window.clearInterval(timer);
     }, [api, status?.paired]);
     if (!status || !server || !api) return null;
+    if (library)
+        return (
+            <SettingsSection
+                options={[
+                    {
+                        control: (
+                            <Button onClick={library.refresh} size="compact-sm">
+                                Sync now
+                            </Button>
+                        ),
+                        description: library.denied
+                            ? 'Access denied. Check your Jellyfin login.'
+                            : [
+                                  library.count === 1
+                                      ? '1 track analysed'
+                                      : library.count.toLocaleString() + ' tracks analysed',
+                                  library.cached ? 'Using cached data' : 'Synced',
+                                  library.lastSync && new Date(library.lastSync).toLocaleString(),
+                              ]
+                                  .filter(Boolean)
+                                  .join(' · '),
+                        title: 'Smart Fades via Jellyfin',
+                    },
+                ]}
+                title="Companion"
+            />
+        );
     const connect = async () => {
         setError('');
         setBusy(true);

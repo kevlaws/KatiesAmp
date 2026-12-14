@@ -22,4 +22,14 @@ export type FadeRequest = {
     serverId: string;
     serverUrl: string;
     size: number;
+    userId?: string;
+};
+
+export type FadeScope = { serverId: string; serverUrl: string; userId: string };
+export type FadeUpdate = { body: string; kind: 'changed' } | { kind: 'denied' | 'unchanged' };
+export type JellyfinFadeStatus = {
+    count: number;
+    denied?: boolean;
+    lastSync?: number;
+    revision?: string;
 };

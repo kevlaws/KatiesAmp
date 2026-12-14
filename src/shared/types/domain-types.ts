@@ -1,3 +1,5 @@
+import type { FadeUpdate } from '/@/shared/types/smart-fades';
+
 import {
     JFAlbumArtistListSort,
     JFAlbumListSort,
@@ -1641,6 +1643,7 @@ export type ControllerEndpoint = {
     getInternetRadioStations: (
         args: GetInternetRadioStationsArgs,
     ) => Promise<GetInternetRadioStationsResponse>;
+    getJellyfinFades: (args: JellyfinFadesArgs) => Promise<FadeUpdate | null>;
     getLyrics?: (args: LyricsArgs) => Promise<LyricsResponse>;
     getMusicFolderList: (args: MusicFolderListArgs) => Promise<MusicFolderListResponse>;
     getPlaylistDetail: (args: PlaylistDetailArgs) => Promise<PlaylistDetailResponse>;
@@ -1796,6 +1799,9 @@ export type InternalControllerEndpoint = {
     getInternetRadioStations: (
         args: ReplaceApiClientProps<GetInternetRadioStationsArgs>,
     ) => Promise<GetInternetRadioStationsResponse>;
+    getJellyfinFades?: (
+        args: ReplaceApiClientProps<JellyfinFadesArgs>,
+    ) => Promise<FadeUpdate | null>;
     getLyrics?: (args: ReplaceApiClientProps<LyricsArgs>) => Promise<LyricsResponse>;
     getMusicFolderList: (
         args: ReplaceApiClientProps<MusicFolderListArgs>,
@@ -1956,7 +1962,6 @@ export type MoveItemQuery = {
 export type ReplaceApiClientProps<T> = BaseEndpointArgsWithServer & Omit<T, 'apiClientProps'>;
 
 export type ResourcePdfArgs = BaseEndpointArgs & { query: { id: string } };
-
 export type SaveQueueArgs = BaseEndpointArgs & {
     query: SaveQueueQuery;
 };
@@ -2123,3 +2128,5 @@ type BaseEndpointArgsWithServer = {
     };
     context?: ApiContext;
 };
+
+type JellyfinFadesArgs = BaseEndpointArgs & { revision?: string };
