@@ -17,6 +17,9 @@ import type {
     CompanionPairingStatus,
     FadeRecording,
     FadeRequest,
+    FadeScope,
+    FadeUpdate,
+    JellyfinFadeStatus,
 } from '/@/shared/types/smart-fades';
 
 import { ipcRenderer } from 'electron';
@@ -91,6 +94,8 @@ export const offline = {
     fadeRecording: (request: FadeRequest): Promise<FadeRecording | null> =>
         ipcRenderer.invoke('smart-fade-recording', request),
     getStorageInfo,
+    jellyfinFades: (scope: FadeScope, update?: FadeUpdate): Promise<JellyfinFadeStatus> =>
+        ipcRenderer.invoke('jellyfin-fade-sync', scope, update),
     list,
     listAlbums,
     listDownloadTasks,

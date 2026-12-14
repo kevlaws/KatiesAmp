@@ -1082,6 +1082,44 @@ export const JellyfinController: InternalControllerEndpoint = {
 
         return state.actions.getStations(apiClientProps.serverId);
     },
+    getJellyfinFades: async ({ apiClientProps, revision }) => {
+        const server = apiClientProps.server;
+        const serverUrl = getServerUrl(server);
+        if (!server?.credential || !serverUrl) return null;
+        const signal = AbortSignal.timeout(30000);
+        const res = await fetch(serverUrl.replace(/\/$/, '') + '/KatiesAmp/SmartFades', {
+            cache: 'no-store',
+            headers: {
+                Authorization: createAuthHeader().concat(`, Token="${server.credential}"`),
+                ...(revision ? { 'If-None-Match': '"' + revision + '"' } : {}),
+            },
+            redirect: 'error',
+            signal: apiClientProps.signal
+                ? AbortSignal.any([signal, apiClientProps.signal])
+                : signal,
+        });
+        if (res.status === 404) return null;
+        if (res.status === 401 || res.status === 403) return { kind: 'denied' };
+        if (res.status === 304 && revision) return { kind: 'unchanged' };
+        if (
+            res.status !== 200 ||
+            !res.body ||
+            !res.headers.get('content-type')?.includes('application/json')
+        )
+            throw new Error('Smart Fades unavailable');
+        // Bound decompressed bytes, including responses with no Content-Length.
+        let total = 0;
+        const stream = res.body.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+                transform(chunk, controller) {
+                    total += chunk.length;
+                    if (total > 24 * 1024 * 1024) throw new Error('Smart Fades data is too large');
+                    controller.enqueue(chunk);
+                },
+            }),
+        );
+        return { body: await new Response(stream).text(), kind: 'changed' };
+    },
     getLyrics: async (args) => {
         const { apiClientProps, query } = args;
 

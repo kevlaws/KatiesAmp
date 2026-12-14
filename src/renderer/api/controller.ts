@@ -112,6 +112,7 @@ const OMITTED_CONTROLLER_LOG_ENDPOINTS = new Set<keyof ControllerEndpoint>([
     'getDownloadUrl',
     'getImageRequest',
     'getImageUrl',
+    'getJellyfinFades',
     'getResourcePdf',
     'getStreamUrl',
 ]);
@@ -623,6 +624,17 @@ export const controller = {
             'getInternetRadioStations',
             server.type,
         )?.(addContext({ ...args, apiClientProps: { ...args.apiClientProps, server } }));
+    },
+    getJellyfinFades(args) {
+        const server = getServerById(args.apiClientProps.serverId);
+        if (server?.type !== ServerType.JELLYFIN) return Promise.resolve(null);
+        return apiController(
+            'getJellyfinFades',
+            server.type,
+        )({
+            ...args,
+            apiClientProps: { ...args.apiClientProps, server },
+        });
     },
     getLyrics(args) {
         const server = getServerById(args.apiClientProps.serverId);

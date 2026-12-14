@@ -87,10 +87,11 @@ export const test = base.extend({
         await firstWindow.waitForLoadState('domcontentloaded');
         electronApp.katiesAmpLaunchDurationMs = performance.now() - launchStartedAt;
 
+        // Restart tests close the original Playwright connection before teardown.
+        const child = electronApp.process();
         await use(electronApp);
 
         // On Windows the main process can wait for its debugger after its windows close.
-        const child = electronApp.process();
         if (child.exitCode !== null || child.signalCode !== null) return;
         const exited = new Promise((resolve) => child.once('exit', resolve));
         const closeTimeout = setTimeout(() => {

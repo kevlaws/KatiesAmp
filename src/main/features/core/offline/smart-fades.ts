@@ -1,4 +1,11 @@
-import type { CompanionEdges, FadeRecording, FadeRequest } from '/@/shared/types/smart-fades';
+import type {
+    CompanionEdges,
+    FadeRecording,
+    FadeRequest,
+    FadeScope,
+    FadeUpdate,
+    JellyfinFadeStatus,
+} from '/@/shared/types/smart-fades';
 
 import { app, safeStorage } from 'electron';
 import { createHash } from 'node:crypto';
@@ -137,13 +144,32 @@ function restore() {
     }
 }
 const empty = (): Index => ({ byHash: {}, cursor: '', files: {} });
+type LibraryCache = {
+    byHash: Record<string, CompanionEdges>;
+    files: Map<string, LibraryEntry>;
+    key: string;
+    status: JellyfinFadeStatus;
+};
+type LibraryEntry = { hash: string; id: string; protectIntro: boolean; stamp: string };
 export async function resolveFade(
     q: FadeRequest,
     localPath: () => Promise<string | undefined>,
 ): Promise<FadeRecording | null> {
     restore();
+    if (q.userId && libraryCache?.key === scopeKey({ ...q, userId: q.userId })) {
+        const match = libraryCache.files.get(q.id.replaceAll('-', '').toLowerCase());
+        if (!match) return null;
+        const edges = libraryCache.byHash[match.hash];
+        if (q.offline) {
+            const path = await localPath();
+            if (!path || (await digest(path)) !== match.hash) return null;
+        } else if (edges.size !== q.size || Math.abs(edges.duration - q.duration / 1000) >= 1)
+            return null;
+        return { edges, hash: match.hash, protectIntro: match.protectIntro };
+    }
     return active ? active.lookup(q, localPath) : null;
 }
+
 function createSession({ certificate, endpoint, mediaUrl, reader, server }: Connection) {
     let lastSync: number | undefined;
     let lastError: string | undefined;
@@ -246,19 +272,6 @@ function createSession({ certificate, endpoint, mediaUrl, reader, server }: Conn
             index(next);
         }
     }
-    function valid(e: CompanionEdges | undefined): e is CompanionEdges {
-        return (
-            !!e &&
-            e.version === 1 &&
-            Number.isSafeInteger(e.size) &&
-            e.size > 0 &&
-            Number.isFinite(e.duration) &&
-            e.duration > 0 &&
-            [e.intro, e.tail].every(
-                (b) => Array.isArray(b) && b.length <= 280 && b.every(Number.isFinite),
-            )
-        );
-    }
     async function lookup(
         q: FadeRequest,
         localPath: () => Promise<string | undefined>,
@@ -288,6 +301,141 @@ function createSession({ certificate, endpoint, mediaUrl, reader, server }: Conn
         refresh,
         settle: () => syncing,
     };
+}
+function valid(e: CompanionEdges | undefined): e is CompanionEdges {
+    return (
+        !!e &&
+        e.version === 1 &&
+        Number.isSafeInteger(e.size) &&
+        e.size > 0 &&
+        Number.isFinite(e.duration) &&
+        e.duration > 0 &&
+        [e.intro, e.tail].every(
+            (b) => Array.isArray(b) && b.length <= 280 && b.every(Number.isFinite),
+        )
+    );
+}
+let libraryCache: LibraryCache | undefined;
+let pending: Promise<unknown> = Promise.resolve();
+const sha = z.string().regex(/^[a-f0-9]{64}$/);
+const idSchema = z.string().regex(/^[a-f0-9]{32}$/);
+const manifest = z.object({
+    baseRevision: sha.nullish(),
+    byHash: z.record(sha, z.unknown()),
+    items: z
+        .array(z.object({ hash: sha, id: idSchema, protectIntro: z.boolean(), stamp: sha }))
+        .max(50000),
+    revision: sha,
+    userId: idSchema,
+    version: z.literal(1),
+});
+const scopeKey = (scope: FadeScope) =>
+    createHash('sha256')
+        .update(JSON.stringify([scope.serverId, scope.serverUrl.replace(/\/$/, ''), scope.userId]))
+        .digest('hex');
+
+// Serialise the initial disk read, account switches and writes. No login credentials on disk.
+export function syncJellyfinFades(
+    scope: FadeScope,
+    update?: FadeUpdate,
+): Promise<JellyfinFadeStatus> {
+    const task = pending.then(async () => {
+        if (!scope?.serverId || !scope.userId || !scope.serverUrl)
+            throw new Error('Missing fade account');
+        const key = scopeKey(scope);
+        const path = join(app.getPath('userData'), 'jellyfin-fades-' + key + '.json');
+        if (libraryCache?.key !== key) {
+            libraryCache = undefined;
+            try {
+                const saved = await fs.readFile(path, 'utf8');
+                const parsed = parseSnapshot(saved);
+                if (parsed.denied === true) {
+                    libraryCache = {
+                        byHash: {},
+                        files: new Map(),
+                        key,
+                        status: { count: 0, denied: true },
+                    };
+                } else {
+                    const { byHash, files, revision } = validateManifest(scope, parsed);
+                    libraryCache = {
+                        byHash,
+                        files,
+                        key,
+                        status: { count: files.size, lastSync: parsed.lastSync, revision },
+                    };
+                }
+            } catch {
+                /* A missing or damaged snapshot requires a full refresh. */
+            }
+        }
+        if (update?.kind === 'denied' || update?.kind === 'changed') {
+            const payload =
+                update.kind === 'changed'
+                    ? validateManifest(scope, parseSnapshot(update.body), libraryCache)
+                    : undefined;
+            const status = {
+                count: payload?.files.size ?? 0,
+                denied: !payload,
+                lastSync: Date.now(),
+                revision: payload?.revision,
+            };
+            const next = {
+                byHash: payload?.byHash ?? {},
+                files: payload?.files ?? new Map<string, LibraryEntry>(),
+                key,
+                status,
+            };
+            const disk = payload
+                ? {
+                      byHash: payload.byHash,
+                      items: [...payload.files.values()],
+                      lastSync: status.lastSync,
+                      revision: payload.revision,
+                      userId: payload.userId,
+                      version: 1,
+                  }
+                : { denied: true };
+            if (!payload) libraryCache = next;
+            await fs.writeFile(path + '.tmp', JSON.stringify(disk));
+            await fs.rename(path + '.tmp', path);
+            libraryCache = next;
+        } else if (update?.kind === 'unchanged' && libraryCache?.status.revision) {
+            libraryCache.status.lastSync = Date.now();
+        }
+        return libraryCache?.status ?? { count: 0 };
+    });
+    pending = task.catch(() => undefined);
+    return task;
+}
+
+function parseSnapshot(body: string) {
+    if (typeof body !== 'string' || body.length > 24 * 1024 * 1024)
+        throw new Error('Invalid fade data');
+    return JSON.parse(body);
+}
+function validateManifest(scope: FadeScope, data: unknown, previous?: LibraryCache) {
+    const incoming = manifest.parse(data);
+    if (
+        incoming.userId !== scope.userId.replaceAll('-', '').toLowerCase() ||
+        (incoming.baseRevision && previous?.status.revision !== incoming.baseRevision)
+    )
+        throw new Error('Wrong Smart Fades account or revision');
+    const byHash: Record<string, CompanionEdges> = {};
+    const files = new Map<string, LibraryEntry>();
+    for (const entry of incoming.items) {
+        const old = incoming.baseRevision ? previous?.files.get(entry.id) : undefined;
+        const value =
+            incoming.byHash[entry.hash] ??
+            (old?.hash === entry.hash && old.stamp === entry.stamp
+                ? previous?.byHash[entry.hash]
+                : undefined);
+        if (files.has(entry.id) || !valid(value as CompanionEdges | undefined))
+            throw new Error('Incomplete Smart Fades data');
+        byHash[entry.hash] = value as CompanionEdges;
+        files.set(entry.id, entry);
+    }
+    return { byHash, files, revision: incoming.revision, userId: incoming.userId };
 }
 const hashes = new Map<string, { result: Promise<string>; stamp: string }>();
 async function digest(path: string) {

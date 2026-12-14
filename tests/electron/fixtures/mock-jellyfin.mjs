@@ -258,7 +258,9 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
 
     const server = http.createServer(async (request, response) => {
         const url = new URL(request.url || '/', 'http://127.0.0.1');
-        const pathname = url.pathname.toLowerCase();
+        const pathname = url.pathname
+            .toLowerCase()
+            .replace('/users/' + (state.fadeUserId || 'test-user'), '/users/test-user');
         state.requests.push({
             method: request.method,
             pathname: url.pathname,
@@ -280,6 +282,15 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
             return;
         }
 
+        if (request.method === 'GET' && pathname === '/katiesamp/smartfades') {
+            state.fadeHeaders = {
+                authenticated: request.headers.authorization?.includes('automation-access-token'),
+                etag: request.headers['if-none-match'],
+            };
+            if (state.fadeUnavailable) return sendJson(response, 503, {});
+            if (!state.fadeResponse) return sendJson(response, 404, {});
+            return sendJson(response, 200, state.fadeResponse);
+        }
         if (request.method === 'POST' && pathname === '/users/authenticatebyname') {
             const body = await readJson(request);
             if (body.Username !== state.username || body.Pw !== 'password') {
@@ -292,7 +303,7 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
                 ServerId: 'mock-server',
                 SessionInfo: { Id: 'mock-session' },
                 User: {
-                    Id: 'test-user',
+                    Id: state.fadeUserId || 'test-user',
                     Name: state.username,
                     Policy: { IsAdministrator: state.isAdmin },
                 },
@@ -323,7 +334,7 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
 
         if (request.method === 'GET' && pathname === '/users/test-user') {
             sendJson(response, 200, {
-                Id: 'test-user',
+                Id: state.fadeUserId || 'test-user',
                 Name: state.username,
                 Policy: { IsAdministrator: state.isAdmin },
             });

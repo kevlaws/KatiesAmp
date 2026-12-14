@@ -30,7 +30,7 @@ import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import { parseCompanionPairing } from './companion-transport';
-import { pairCompanion, pairingStatus, resolveFade } from './smart-fades';
+import { pairCompanion, pairingStatus, resolveFade, syncJellyfinFades } from './smart-fades';
 
 import { store } from '/@/main/features/core/settings';
 import log from '/@/main/logger';
@@ -1283,6 +1283,11 @@ ipcMain.handle('companion-pair-player', (event, code: unknown, media: unknown) =
 });
 ipcMain.on('smart-fades-enabled', (event) => {
     event.returnValue = pairingStatus().paired;
+});
+ipcMain.handle('jellyfin-fade-sync', (event, ...args: Parameters<typeof syncJellyfinFades>) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame)
+        throw new Error('Invalid frame');
+    return syncJellyfinFades(...args);
 });
 ipcMain.handle('smart-fade-recording', (_event, q: FadeRequest) =>
     resolveFade(q, async () => (await resolveOfflineSource(q.serverId, q.id))?.filePath),
