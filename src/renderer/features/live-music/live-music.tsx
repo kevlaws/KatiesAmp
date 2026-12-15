@@ -142,11 +142,9 @@ function LineupView({ compact = false }: { compact?: boolean }) {
                                             <time dateTime={new Date(show.start).toISOString()}>
                                                 {timeFormat.format(show.start)}
                                             </time>
+                                            {compact && <span aria-hidden="true">-</span>}
                                         </td>
-                                        <td>
-                                            {compact && <span aria-hidden="true">- </span>}
-                                            {show.artist}
-                                        </td>
+                                        <td>{show.artist}</td>
                                     </tr>
                                 ))}
                             </tbody>

@@ -52,6 +52,12 @@
 
 .compact td {
     padding-block: 2px;
+    vertical-align: baseline;
+}
+
+.compact td:first-child span {
+    margin-inline-start: var(--theme-spacing-xs);
+    color: var(--theme-colors-foreground);
 }
 
 .compact td:first-child,

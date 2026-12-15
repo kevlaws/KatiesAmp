@@ -12,6 +12,75 @@ const event = (venue, artist, start, id = 1) => ({
 const documentsTitle = 'Music & DJ Resources';
 const musicTitle = 'Today’s live music';
 
+test('@full aligns wrapped artists with their first line in the live music sidebar', async ({
+    mockJellyfin,
+    page,
+}) => {
+    mockJellyfin.state.username = 'Birmingham';
+    mockJellyfin.state.isAdmin = false;
+    await page.clock.install({ time: new Date('2026-12-14T12:00:00Z') });
+    const artists = ['Ollie Charles', 'Gareth Humphreys and the Dirty Martinis', 'Rob Latimer'];
+    const times = ['17:00', '20:00', '22:00'];
+    await page.route(feed, (route) =>
+        route.fulfill({
+            json: {
+                data: artists.map((artist, i) =>
+                    event(birmingham, artist, '2026-12-14T' + times[i] + ':00Z', i + 1),
+                ),
+                success: true,
+            },
+        }),
+    );
+    await login(page, { username: 'Birmingham' });
+    const table = page.locator('#left-sidebar').getByRole('table', { name: musicTitle });
+    await expect(table.locator('tbody td:last-child')).toHaveText(artists);
+    await expect(table.locator('time')).toHaveText(times);
+    for (const width of [260, 320, 400]) {
+        await page.locator('#main-content').evaluate((main, value) => {
+            main.style.setProperty('--sidebar-width', value + 'px');
+        }, width);
+        // The sidebar's inner area excludes the one-pixel divider.
+        await expect(page.locator('#main-content')).toHaveCSS(
+            'grid-template-columns',
+            new RegExp('^' + width + 'px '),
+        );
+        const rows = await table.evaluate(async (element) => {
+            await document.fonts.ready;
+            const lines = (node) => {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                return [...range.getClientRects()].map((rect) => ({
+                    bottom: rect.bottom,
+                    left: rect.left,
+                    right: rect.right,
+                    top: rect.top,
+                }));
+            };
+            return [...element.tBodies[0].rows].map((row) => ({
+                artist: lines(row.cells[1]),
+                bounds: row.cells[1].getBoundingClientRect().toJSON(),
+                dash: lines(row.querySelector('[aria-hidden="true"]'))[0],
+                time: lines(row.querySelector('time'))[0],
+            }));
+        });
+        if (width < 400) expect(rows[1].artist.length).toBeGreaterThan(1);
+        expect(rows[0].artist).toHaveLength(1);
+        expect(rows[2].artist).toHaveLength(1);
+        for (const { artist, bounds, dash, time } of rows) {
+            expect(Math.abs(time.top - artist[0].top)).toBeLessThanOrEqual(1);
+            expect(Math.abs(dash.top - artist[0].top)).toBeLessThanOrEqual(1);
+            expect(dash.left).toBeGreaterThan(time.right);
+            expect(artist[0].left).toBeGreaterThan(dash.right);
+            for (const line of artist) {
+                expect(line.left).toBeCloseTo(rows[0].artist[0].left, 0);
+                expect(line.right).toBeLessThanOrEqual(bounds.right + 1);
+                expect(line.bottom).toBeLessThanOrEqual(bounds.bottom + 1);
+            }
+        }
+        await table.screenshot({ path: test.info().outputPath('birmingham-' + width + '.png') });
+    }
+});
+
 test('@full keeps the live music heading clear of the venue selector', async ({ page }) => {
     await login(page);
     await navigateTo(page, '/live-music');
