@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 
 import { PageHeader } from '/@/renderer/components/page-header/page-header';
+import { useJellyfinFadeSync } from '/@/renderer/features/player/audio-player/hooks/use-jellyfin-fades';
 import { AnimatedPage } from '/@/renderer/features/shared/components/animated-page';
 import { PageErrorBoundary } from '/@/renderer/features/shared/components/page-error-boundary';
 import { AppRoute } from '/@/renderer/router/routes';
@@ -14,6 +15,8 @@ import { Text } from '/@/shared/components/text/text';
 const NoNetworkRoute = () => {
     const { t } = useTranslation();
     const navigate = useNavigate();
+    // This route is outside AuthenticationOutlet. Restore the account's local timings only.
+    useJellyfinFadeSync(false);
 
     const handleRetry = () => {
         // Navigate to home which will trigger authentication again

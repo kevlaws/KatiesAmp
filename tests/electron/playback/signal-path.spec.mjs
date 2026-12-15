@@ -46,6 +46,9 @@ test('@full opens the compact signal path pop-out and reports only known playbac
     const signalPath = await openSignalPath(page);
     await expect(signalPath).toContainText('Automation Track 1');
     await expect(signalPath).toContainText('Live signal');
+    const mixerStage = signalPath.getByText('Mixer', { exact: true }).locator('..');
+    await expect(mixerStage).toContainText('Equal Power curve');
+    await expect(mixerStage).not.toContainText('Smart Fades');
 
     const sourceStage = signalPath.getByText('Source', { exact: true }).locator('..');
     await expect(sourceStage).toContainText('Server stream');

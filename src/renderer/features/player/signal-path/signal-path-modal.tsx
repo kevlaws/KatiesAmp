@@ -246,7 +246,9 @@ const SignalPathPanelContent = () => {
               ? fadeLibrary
                   ? `Jellyfin · ${fadeLibrary.count === 1 ? '1 track' : fadeLibrary.count.toLocaleString() + ' tracks'} analysed${fadeLibrary.cached ? ' · cached' : ''}`
                   : 'Overlap follows the outgoing and incoming recordings.'
-              : `${String(crossfadeStyle).replaceAll('_', ' ')} curve`
+              : crossfadeStyle === CrossfadeStyle.SMART
+                ? 'Equal Power curve'
+                : `${String(crossfadeStyle).replaceAll('_', ' ')} curve`
           : 'One playback source is active at a time.';
     const eqValue = !dspRuntimeAvailable
         ? 'Unavailable'

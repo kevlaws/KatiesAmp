@@ -62,7 +62,13 @@ export const PlayerConfig = () => {
     const showQueueInSidebar = useShowQueueInSidebar();
     const showVisualizerInSidebar = useShowVisualizerInSidebar();
     const combinedLyricsAndVisualizer = useCombinedLyricsAndVisualizer();
-    const { transitionType } = usePlayerProperties();
+    const { crossfadeStyle, transitionType } = usePlayerProperties();
+    const paired = useCompanionPairing();
+    const smartSelected = crossfadeStyle === CrossfadeStyle.SMART;
+    const durationLabel =
+        smartSelected && paired
+            ? t('setting.crossfadeDurationMaximum')
+            : t('setting.crossfadeDuration');
 
     const playbackSettings = usePlaybackSettings();
     const { setSettings } = useSettingsStoreActions();
@@ -110,19 +116,20 @@ export const PlayerConfig = () => {
                 label: t('setting.playbackStyle'),
             },
             {
-                component: <CrossfadeStyleConfig />,
+                component: <CrossfadeStyleConfig paired={paired} />,
+                description: smartSelected && !paired ? t('setting.crossfadeWaiting') : undefined,
                 id: 'crossfadeStyle',
                 isHidden: transitionType !== PlayerStyle.CROSSFADE,
                 label: t('setting.crossfadeStyle'),
             },
             {
-                component: <CrossfadeDurationConfig />,
+                component: <CrossfadeDurationConfig key={crossfadeStyle} label={durationLabel} />,
                 id: 'crossfadeDuration',
                 isHidden: transitionType !== PlayerStyle.CROSSFADE,
-                label: t('setting.crossfadeDuration'),
+                label: durationLabel,
             },
         ],
-        [t, transitionType],
+        [crossfadeStyle, durationLabel, paired, smartSelected, t, transitionType],
     );
 
     const playbackOptions = useMemo(
@@ -475,24 +482,22 @@ const TransitionTypeConfig = () => {
     );
 };
 
-const CrossfadeStyleConfig = () => {
-    const paired = useCompanionPairing();
+const CrossfadeStyleConfig = ({ paired }: { paired: boolean }) => {
+    const { t } = useTranslation();
     const status = usePlayerStatus();
     const playbackSettings = usePlaybackSettings();
     const { crossfadeStyle, transitionType } = usePlayerProperties();
     const { setCrossfadeStyle } = usePlayerActions();
+    const styles = [{ label: 'Equal Power', value: CrossfadeStyle.EQUAL_POWER }];
+    if (paired || crossfadeStyle === CrossfadeStyle.SMART) {
+        styles.push({ label: 'Smart Fades', value: CrossfadeStyle.SMART });
+    }
 
     return (
         <Select
+            aria-label={t('setting.crossfadeStyle')}
             comboboxProps={{ withinPortal: false }}
-            data={[
-                { label: 'Linear', value: CrossfadeStyle.LINEAR },
-                { label: 'Equal Power', value: CrossfadeStyle.EQUAL_POWER },
-                ...(paired ? [{ label: 'Smart Fades', value: CrossfadeStyle.SMART }] : []),
-                { label: 'S-Curve', value: CrossfadeStyle.S_CURVE },
-                { label: 'Exponential', value: CrossfadeStyle.EXPONENTIAL },
-            ]}
-            defaultValue={crossfadeStyle}
+            data={styles}
             disabled={
                 playbackSettings.type !== PlayerType.WEB ||
                 transitionType !== PlayerStyle.CROSSFADE ||
@@ -503,14 +508,15 @@ const CrossfadeStyleConfig = () => {
                     setCrossfadeStyle(e as CrossfadeStyle);
                 }
             }}
+            placeholder={t('setting.crossfadeSavedStyle')}
+            value={styles.some(({ value }) => value === crossfadeStyle) ? crossfadeStyle : null}
             variant="filled"
             width="100%"
         />
     );
 };
 
-const CrossfadeDurationConfig = () => {
-    const { t } = useTranslation();
+const CrossfadeDurationConfig = ({ label }: { label: string }) => {
     const playbackSettings = usePlaybackSettings();
     const { crossfadeDuration, transitionType } = usePlayerProperties();
     const { setCrossfadeDuration } = usePlayerActions();
@@ -536,7 +542,7 @@ const CrossfadeDurationConfig = () => {
             styles={{
                 root: {},
             }}
-            thumbLabel={t('setting.crossfadeDuration')}
+            thumbLabel={label}
             w="100%"
         />
     );

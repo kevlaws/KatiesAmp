@@ -87,7 +87,13 @@ export function useJellyfinFadeSync(enabled: boolean) {
                 }
             }
         };
+        const clearScope = () => {
+            abort.abort();
+            useSnapshot.setState({ count: 0 }, true);
+        };
         void sync();
+        if (!enabled) return clearScope;
+
         const interval = setInterval(sync, 15 * 60_000);
         const unsubscribe = offline.onDownloadProgress((task) => {
             if (task.serverId !== serverId || task.state !== 'complete') return;
@@ -96,12 +102,11 @@ export function useJellyfinFadeSync(enabled: boolean) {
         });
         window.addEventListener('online', sync);
         return () => {
-            abort.abort();
+            clearScope();
             clearInterval(interval);
             clearTimeout(timer);
             unsubscribe();
             window.removeEventListener('online', sync);
-            useSnapshot.setState({ count: 0 }, true);
         };
     }, [enabled, serverId, serverUrl, type, userId]);
 }
