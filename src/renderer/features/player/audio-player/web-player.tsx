@@ -927,6 +927,8 @@ export function WebPlayer() {
                     return;
                 }
                 venueRef.current = request;
+                // Keep a late readiness event from restoring full volume before the first frame.
+                idle?.setVolume(0);
                 usePlayerStoreBase.setState({ fadeToNextActive: true });
                 setVenueHandoff(request);
             }),
@@ -1164,6 +1166,7 @@ export function WebPlayer() {
             tightSmartEntry={Boolean(queuePlan?.tightEntry)}
             trackGainDB1={source1?.trackGainDB}
             trackGainDB2={source2?.trackGainDB}
+            venueHandoffPending={Boolean(venueHandoff)}
             volume={volume}
         />
     );

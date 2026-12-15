@@ -210,3 +210,17 @@ export const navigateTo = async (page, route) => {
         window.location.hash = `#${nextRoute}`;
     }, route);
 };
+
+export async function openPlaybackSettings(page) {
+    await navigateTo(page, '/settings');
+    const administratorDialog = page.getByRole('dialog', { name: 'Administrator access' });
+    await expect(administratorDialog).toBeVisible();
+    await administratorDialog
+        .getByRole('textbox', { exact: true, name: 'Administrator password' })
+        .fill('restricted-features-test-password');
+    await administratorDialog
+        .getByRole('textbox', { exact: true, name: 'Confirm administrator password' })
+        .fill('restricted-features-test-password');
+    await administratorDialog.getByRole('button', { name: 'Set password and continue' }).click();
+    await page.getByRole('tab', { name: 'Playback' }).click();
+}

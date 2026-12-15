@@ -1,3 +1,5 @@
+export type PairingResult = 'cancelled' | 'invalid' | 'paired' | 'rejected' | 'unavailable';
+
 export interface VenueCommand {
     id: string;
     kind: 'album' | 'playlist';
@@ -18,6 +20,8 @@ export interface VenueControlCommand {
     track: string;
     volume?: number;
 }
+
+export type VenueIdentity = Pick<VenuePoll, 'deviceId' | 'userId'>;
 
 export interface VenuePlayback {
     collection: string;
@@ -46,7 +50,6 @@ export interface VenuePoll {
     receipt?: { id: string; status: 'failed' | 'playing' | 'queued' | 'unconfirmed' };
     userId: string;
 }
-
 export interface VenueReply {
     command: null | VenueCommand;
     controlCommand?: null | VenueControlCommand;

@@ -55,6 +55,7 @@ interface WebPlayerEngineProps {
     tightSmartEntry?: boolean;
     trackGainDB1?: number;
     trackGainDB2?: number;
+    venueHandoffPending?: boolean;
     volume: number;
 }
 
@@ -398,12 +399,15 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         offlineRecoveryAttempted2.current = false;
     }, [src1, src2]);
 
+    const { venueHandoffPending } = props;
     const syncActivePlayer = useCallback(() => {
         if (playerStatus !== PlayerStatus.PLAYING) {
             pauseBothPlayers();
             return;
         }
-        if (isTransitioning) {
+        // A second canplay can arrive after play() but before React renders the transition.
+        // The pending playlist switch already owns the incoming player at that point.
+        if (isTransitioning || venueHandoffPending) {
             return;
         }
         const active = (playerNum === 1 ? player1Ref : player2Ref).current?.getInternalPlayer();
@@ -426,7 +430,15 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 });
             });
         }
-    }, [isTransitioning, playerNum, playerStatus, pauseBothPlayers, src1, src2]);
+    }, [
+        isTransitioning,
+        playerNum,
+        playerStatus,
+        pauseBothPlayers,
+        src1,
+        src2,
+        venueHandoffPending,
+    ]);
 
     useEffect(syncActivePlayer, [syncActivePlayer]);
 
