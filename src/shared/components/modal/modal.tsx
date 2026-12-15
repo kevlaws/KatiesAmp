@@ -33,7 +33,6 @@ export interface ModalProps extends Omit<MantineModalProps, 'onClose'> {
 export const Modal = ({ children, classNames, handlers, ...rest }: ModalProps) => {
     return (
         <MantineModal
-            {...rest}
             centered={true}
             classNames={{
                 body: styles.body,
@@ -49,7 +48,6 @@ export const Modal = ({ children, classNames, handlers, ...rest }: ModalProps) =
             closeButtonProps={{
                 icon: <Icon icon="x" size="xl" />,
             }}
-            onClose={handlers.close}
             overlayProps={{
                 backgroundOpacity: 0.5,
                 blur: 1,
@@ -61,6 +59,8 @@ export const Modal = ({ children, classNames, handlers, ...rest }: ModalProps) =
                 exitDuration: 300,
                 transition: 'fade' as const,
             }}
+            {...rest}
+            onClose={handlers.close}
         >
             {children}
         </MantineModal>

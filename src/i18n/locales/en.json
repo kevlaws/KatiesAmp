@@ -159,6 +159,16 @@
         "saveAndReplace": "Save and replace",
         "saveAs": "Save as",
         "search": "Search",
+        "wrapped": {
+            "title": "Katie’s Wrapped",
+            "close": "Close Katie’s Wrapped",
+            "pause": "Pause video",
+            "play": "Play video",
+            "position": "Video position",
+            "replay": "Replay video",
+            "silent": "Silent video",
+            "unavailable": "This video couldn’t be played."
+        },
         "setting_one": "Setting",
         "setting_other": "Settings",
         "slower": "Slower",

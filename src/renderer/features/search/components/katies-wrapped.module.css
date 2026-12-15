@@ -1,0 +1,141 @@
+.launch {
+    height: 34px;
+    -webkit-app-region: no-drag;
+
+    svg {
+        fill: currentcolor;
+    }
+}
+
+.label {
+    margin-inline-start: 0.45rem;
+}
+
+@container (width < 385px) {
+    .label {
+        display: none;
+    }
+}
+
+.inner {
+    padding-bottom: min(8dvh, 76px);
+}
+
+.dialog[data-modal-content] {
+    position: relative;
+    overflow: visible;
+    color: white;
+    background: #061d1f;
+    border: 1px solid #38605b;
+    border-radius: 20px;
+    box-shadow: 0 24px 75px #0009;
+    -webkit-app-region: no-drag;
+}
+
+.dialog .header {
+    position: absolute;
+    top: 0;
+    left: calc(100% + 12px);
+    min-height: 0;
+    padding: 0;
+    background: transparent;
+}
+
+.title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+.header .close {
+    width: 36px;
+    height: 36px;
+    margin: 0;
+    color: white;
+    background: #0a282b;
+    border: 1px solid #456961;
+    border-radius: 50%;
+}
+
+.dialog .body {
+    padding: 6px 6px 0;
+}
+
+.film {
+    display: block;
+    width: 100%;
+    aspect-ratio: 9 / 16;
+    cursor: pointer;
+    object-fit: contain;
+    background: #0e3028;
+    border-radius: 14px;
+}
+
+.controls {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    height: 46px;
+    padding: 0 4px;
+    white-space: nowrap;
+
+    button {
+        flex: none;
+        color: #eaf5f2;
+    }
+}
+
+.controls button:hover,
+.header .close:hover {
+    background: #194143;
+}
+
+.seek {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    margin: 0;
+    accent-color: #f5cd73;
+    cursor: pointer;
+}
+
+.time {
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    color: #b6ceca;
+}
+
+.silent {
+    display: flex;
+    color: #9db9b4;
+}
+
+@media (height <= 600px), (width <= 530px) {
+    .dialog[data-modal-content] {
+        flex-basis: min(calc((100dvh - 125px) * 9 / 16), 100vw - 32px);
+    }
+
+    .dialog .header {
+        top: -44px;
+        right: 0;
+        left: auto;
+    }
+
+    .inner {
+        padding: 44px 12px 0;
+    }
+
+    .controls {
+        gap: 3px;
+        padding: 0;
+    }
+}
+
+@media (height <= 540px), (width <= 285px) {
+    .silent,
+    .time {
+        display: none;
+    }
+}

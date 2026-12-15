@@ -8,6 +8,7 @@ import styles from './global-search-bar.module.css';
 import { ItemImage } from '/@/renderer/components/item-image/item-image';
 import { ContextMenuController } from '/@/renderer/features/context-menu/context-menu-controller';
 import { searchQueries } from '/@/renderer/features/search/api/search-api';
+import { KatiesWrapped } from '/@/renderer/features/search/components/katies-wrapped';
 import { LibraryCommandItem } from '/@/renderer/features/search/components/library-command-item';
 import { AppRoute } from '/@/renderer/router/routes';
 import { useCurrentServer } from '/@/renderer/store';
@@ -221,6 +222,7 @@ export const GlobalSearchBar = () => {
                     </div>
                 )}
             </div>
+            <KatiesWrapped />
         </div>
     );
 };
