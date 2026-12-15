@@ -4,18 +4,26 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { expect, getSongCell, login, navigateTo, test } from '../fixtures/katiesamp-test.mjs';
+import {
+    expect,
+    getSongCell,
+    login,
+    navigateTo,
+    openPlaybackSettings,
+    test,
+} from '../fixtures/katiesamp-test.mjs';
 
-test.use({ appVersion: '1.20.0-beta.8' });
+test.use({ appVersion: '1.22.0' });
 
 async function localMonitor({ deviceId }) {
     let current, pending, receipt;
+    let commandId = 0;
     const server = createServer(async (req, res) => {
         let body = '';
         for await (const chunk of req) body += chunk;
         const poll = JSON.parse(body);
         current = poll.current;
-        receipt = poll.receipt || receipt;
+        if (poll.receipt?.id === String(commandId)) receipt = poll.receipt;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ command: pending || null }));
         pending = null;
@@ -27,7 +35,7 @@ async function localMonitor({ deviceId }) {
             if (collection) await expect.poll(() => current?.collection).toBe(collection);
             pending = {
                 ...current,
-                id: 'switch-' + timing,
+                id: String(++commandId),
                 kind,
                 name: 'Automation ' + (kind === 'playlist' ? 'Playlist' : 'Album'),
                 remainingMs,
@@ -42,6 +50,9 @@ async function localMonitor({ deviceId }) {
                 server.closeAllConnections();
             }),
         async confirmed(status) {
+            // The player polls every 3s. A long fade can take another 7s to acknowledge
+            // once collected, so check delivery separately from the 10s receipt budget.
+            await expect.poll(() => pending, { timeout: 5000 }).toBeNull();
             await expect.poll(() => receipt?.status).toBe(status);
         },
         pairing: {
@@ -53,7 +64,7 @@ async function localMonitor({ deviceId }) {
     };
 }
 
-test('@full changes the venue playlist after this track and immediately', async ({
+test('@full stable changes the venue playlist after this track and immediately', async ({
     electronApp,
     mockJellyfin,
     page,
@@ -76,8 +87,18 @@ test('@full changes the venue playlist after this track and immediately', async 
         : localMonitor;
     const monitor = await setup({ chromium, deviceId, testInfo: test.info(), userDataDirectory });
     try {
-        await writeFile(join(profile, 'venue-monitor.json'), JSON.stringify(monitor.pairing));
-        await page.reload();
+        if (monitor.pairingFile) {
+            await electronApp.evaluate(({ dialog }, path) => {
+                dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+                dialog.showMessageBox = async () => ({ response: 1 });
+            }, monitor.pairingFile);
+            await openPlaybackSettings(page);
+            await page.getByRole('button', { name: 'Import pairing file' }).click();
+            await expect(page.getByText(/Connected. Venue Monitor/)).toBeVisible();
+        } else {
+            await writeFile(join(profile, 'venue-monitor.json'), JSON.stringify(monitor.pairing));
+            await page.reload();
+        }
         await navigateTo(page, '/library/album-artists/artist-1');
         await getSongCell(page, 'Automation Track 6').dblclick();
         const bar = page.locator('.media-player');
@@ -103,7 +124,7 @@ test('@full changes the venue playlist after this track and immediately', async 
         const overlap = levels.filter(({ incoming, outgoing }) => incoming > 0 && outgoing > 0);
         expect(overlap.at(-1)?.elapsed).toBeGreaterThan(20);
         expect(overlap.at(-1)?.elapsed).toBeLessThan(22);
-        // The default equal-power curve gives each deck half its element volume at midpoint
+        // The equal-power switch gives each deck half its element volume at midpoint
         // after the player's logarithmic volume conversion.
         const middle = overlap.find(({ elapsed }) => elapsed >= 10.5);
         expect(middle?.incoming / before).toBeCloseTo(0.5, 1);
@@ -248,6 +269,22 @@ for (const mode of ['crossfade', 'gapless']) {
                 await expect.poll(position).toBeGreaterThan(start + 1);
                 expect(await activeVolume(page, 'song-6')).toBeCloseTo(before, 4);
                 await startFadeProbe(page, 'song-6', 'song-3');
+                if (mode === 'gapless') {
+                    // A buffered source can report readiness again between play() and the
+                    // first frame. Reproduce that ordering without relying on network jitter.
+                    await page.evaluate(() => {
+                        const incoming = [...document.querySelectorAll('audio')].find((audio) =>
+                            audio.currentSrc.includes('/song-3/'),
+                        );
+                        const play = incoming.play.bind(incoming);
+                        incoming.play = () => {
+                            incoming.play = play;
+                            const started = play();
+                            incoming.dispatchEvent(new Event('canplay'));
+                            return started;
+                        };
+                    });
+                }
                 release();
                 await monitor.confirmed('playing');
                 await expect(

@@ -63,6 +63,7 @@ import {
 import { IMAGE_PLACEHOLDER_PRIORITIES } from '/@/shared/utils/image-hash';
 
 const utils = isElectron() ? window.api.utils : null;
+const PLAYER_SELECTION_VERSION = 41;
 
 const getDefaultListColumns = (columns: readonly string[]): TableColumn[] =>
     columns.map((column) => column as TableColumn);
@@ -2962,6 +2963,12 @@ export const useSettingsStore = createWithEqualityFn<SettingsSlice>()(
                 }
 
                 migrateVolumeLevelingSettings(state, version);
+                if (state.playback?.type === PlayerType.JUKEBOX) {
+                    state.playback.type = PlayerType.WEB;
+                }
+                if (state.playback?.previousPlayerType === PlayerType.JUKEBOX) {
+                    state.playback.previousPlayerType = PlayerType.WEB;
+                }
                 migrateKatiesAmpSidebarSettings(state, version);
                 if (version < LIVE_MUSIC_SIDEBAR_VERSION && state.general?.sidebarItems) {
                     addLiveMusicSidebarItem(
@@ -2974,6 +2981,7 @@ export const useSettingsStore = createWithEqualityFn<SettingsSlice>()(
             },
             name: 'store_settings',
             version: Math.max(
+                PLAYER_SELECTION_VERSION,
                 LIVE_MUSIC_SIDEBAR_VERSION,
                 AUTOMATIC_ALBUM_DOWNLOAD_SETTINGS_MIGRATION_VERSION,
                 VOLUME_LEVELING_MIGRATION_VERSION,

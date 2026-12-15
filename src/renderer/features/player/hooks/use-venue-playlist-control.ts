@@ -6,6 +6,7 @@ import type {
 } from '/@/shared/types/venue-control';
 
 import { useEffect } from 'react';
+import { create } from 'zustand';
 
 import { api } from '/@/renderer/api';
 import { switchVenuePlaylist } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
@@ -24,14 +25,21 @@ import { logger } from '/@/renderer/utils/logger';
 import { ServerType } from '/@/shared/types/domain-types';
 import { Play, PlayerRepeat, PlayerStatus, PlayerType } from '/@/shared/types/types';
 
+type Connection = 'checking' | 'connected' | 'disconnected' | 'retrying';
+export const useVenuePairing = create<{ revision: number; status: Connection }>(() => ({
+    revision: 0,
+    status: 'checking',
+}));
+
 export function useVenuePlaylistControl(
     enabled: boolean,
     serverId?: null | string,
     userId?: null | string,
 ) {
+    const revision = useVenuePairing((state) => state.revision);
     useEffect(() => {
-        const venueControl = window.api?.venueControl;
-        if (!enabled || !serverId || !userId || !venueControl) return;
+        const monitor = window.api?.venuePlaylists;
+        if (!enabled || !serverId || !userId || !monitor) return;
         const { currentServer, deviceId } = useAuthStore.getState();
         if (currentServer?.type !== ServerType.JELLYFIN) return;
         const controller = new AbortController();
@@ -39,25 +47,32 @@ export function useVenuePlaylistControl(
         let timer: ReturnType<typeof setTimeout>;
         let receipt: VenuePoll['receipt'];
         let controlReceipt: VenuePoll['controlReceipt'];
-        const consumed = usePlayerStoreBase.subscribe(
-            (state) => state.getCurrentSong(),
-            (next, previous) => {
-                if (previous?._venueRequest && next?._uniqueId !== previous._uniqueId) {
-                    queueMicrotask(() => {
-                        const state = usePlayerStoreBase.getState();
-                        if (
-                            state.getCurrentSong()?._uniqueId !== previous._uniqueId &&
-                            state.queue.songs[previous._uniqueId]
-                        )
-                            state.clearSelected([previous]);
-                    });
-                }
-            },
-        );
+        const consumed =
+            monitor.fullControls &&
+            usePlayerStoreBase.subscribe(
+                (state) => state.getCurrentSong(),
+                (next, previous) => {
+                    if (previous?._venueRequest && next?._uniqueId !== previous._uniqueId) {
+                        queueMicrotask(() => {
+                            const state = usePlayerStoreBase.getState();
+                            if (
+                                state.getCurrentSong()?._uniqueId !== previous._uniqueId &&
+                                state.queue.songs[previous._uniqueId]
+                            )
+                                state.clearSelected([previous]);
+                        });
+                    }
+                },
+            );
         const active = () =>
             !signal.aborted &&
+            useVenuePairing.getState().revision === revision &&
             useAuthStore.getState().currentServer?.id === serverId &&
             useAuthStore.getState().currentServer?.userId === userId;
+        const report = (status: Connection) => {
+            if (active() && useVenuePairing.getState().status !== status)
+                useVenuePairing.setState({ status });
+        };
 
         async function apply(
             command: VenueCommand,
@@ -217,18 +232,21 @@ export function useVenuePlaylistControl(
             let delay = 3000;
             try {
                 const start = performance.now();
-                const response = await venueControl({
+                const response = await monitor.poll({
                     controlReceipt,
-                    controls: [PlayerType.LOCAL, PlayerType.WEB].includes(
-                        useSettingsStore.getState().playback.type,
-                    )
-                        ? controlSnapshot()
-                        : undefined,
+                    controls:
+                        monitor.fullControls &&
+                        [PlayerType.LOCAL, PlayerType.WEB].includes(
+                            useSettingsStore.getState().playback.type,
+                        )
+                            ? controlSnapshot()
+                            : undefined,
                     current: snapshot(),
                     deviceId,
                     receipt,
                     userId: userId!,
                 });
+                report(response.enabled ? 'connected' : 'disconnected');
                 if (!response.enabled || !active()) return;
                 receipt = undefined;
                 controlReceipt = undefined;
@@ -240,7 +258,7 @@ export function useVenuePlaylistControl(
                     ).catch(() => 'failed' as const);
                     receipt = { id: command.id, status };
                     delay = 0;
-                } else if (response.controlCommand) {
+                } else if (monitor.fullControls && response.controlCommand) {
                     const command = response.controlCommand;
                     const applied = await applyControl(
                         command,
@@ -254,17 +272,19 @@ export function useVenuePlaylistControl(
                     delay = 0;
                 }
             } catch {
+                report('retrying');
                 delay = 5000;
             }
             if (active()) timer = setTimeout(poll, delay);
         };
+        report('checking');
         void poll();
         return () => {
             controller.abort();
-            consumed();
+            if (consumed) consumed();
             clearTimeout(timer);
         };
-    }, [enabled, serverId, userId]);
+    }, [enabled, revision, serverId, userId]);
 }
 
 function controlSnapshot(): NonNullable<VenuePoll['controls']> {

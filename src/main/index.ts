@@ -35,7 +35,7 @@ import log, { autoUpdaterLogInterface } from './logger';
 import MenuBuilder, { MenuPlaybackState } from './menu';
 import './features';
 import { hotkeyToElectronAccelerator } from './utils';
-import { pollVenueMonitor } from './venue-control';
+import { importVenuePairing, pollVenueMonitor } from './venue-control';
 
 import { disableAutoUpdates, isLinux, isMacOS, isWindows } from '/@/main/env';
 import {
@@ -198,23 +198,28 @@ if (isLinux() && !process.argv.some((a) => a.startsWith('--password-store='))) {
 
 let mainWindow: BrowserWindow | null = null;
 
-// A saved pairing or an update-channel preference must never activate controls on stable.
+// Only beta builds support anything beyond playlist switching.
 const venueControlEnabled = /^\d+\.\d+\.\d+-beta\.\d+$/.test(app.getVersion());
 ipcMain.on('venue-control-available', (event) => {
     event.returnValue = venueControlEnabled;
 });
-if (venueControlEnabled) {
-    ipcMain.handle('venue-control-poll', async (event, input) => {
-        if (
-            !mainWindow ||
-            event.sender !== mainWindow.webContents ||
-            event.senderFrame !== event.sender.mainFrame
-        ) {
-            throw new Error('Unexpected playlist control sender');
-        }
-        return pollVenueMonitor(input);
-    });
+function venueWindow(event: Electron.IpcMainInvokeEvent) {
+    if (
+        !mainWindow ||
+        event.sender !== mainWindow.webContents ||
+        event.senderFrame !== event.sender.mainFrame
+    ) {
+        throw new Error('Unexpected playlist control sender');
+    }
+    return mainWindow;
 }
+ipcMain.handle('venue-control-poll', (event, input) => {
+    venueWindow(event);
+    return pollVenueMonitor(input, venueControlEnabled);
+});
+ipcMain.handle('venue-import-pairing', (event, identity) =>
+    importVenuePairing(venueWindow(event), identity),
+);
 
 let tray: null | Tray = null;
 let exitFromTray = false;

@@ -6,6 +6,7 @@
 *.ico   binary
 *.icns  binary
 *.webp  binary
+*.mp4   binary
 *.eot   binary
 *.otf   binary
 *.ttf   binary

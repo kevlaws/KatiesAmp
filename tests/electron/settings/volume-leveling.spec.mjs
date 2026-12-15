@@ -82,7 +82,49 @@ test('@full configures and restores automatic volume levelling', async ({ page }
     await expect(profile).toHaveValue('Natural');
 });
 
-test('@full exposes volume levelling for Web and MPV playback', async ({ page }) => {
+test('@full restores legacy Jukebox profiles to Web without changing venue audio preferences', async ({
+    mockJellyfin,
+    page,
+}) => {
+    mockJellyfin.state.isAdmin = false;
+    await login(page);
+    await page.evaluate(() => {
+        const settings = JSON.parse(localStorage.getItem('store_settings') || '{"state":{}}');
+        settings.version = 40;
+        settings.state.playback = {
+            ...settings.state.playback,
+            audioDeviceId: 'venue-usb',
+            mpvAudioDeviceId: 'venue-asio',
+            previousPlayerType: 'jukebox',
+            type: 'jukebox',
+            venueOutputBoostDB: 6,
+        };
+        localStorage.setItem('store_settings', JSON.stringify(settings));
+    });
+    await page.reload();
+    const quickSettings = page.locator('.media-player').getByRole('button', { name: 'Settings' });
+    await quickSettings.click();
+    await expect(page.getByText('Audio device', { exact: true })).toBeVisible();
+    await expect(page.getByText('Audio player', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Venue output boost' })).toHaveValue(/6 dB/);
+    const saved = await page.evaluate(
+        () => JSON.parse(localStorage.getItem('store_settings')).state.playback,
+    );
+    expect(saved).toMatchObject({
+        audioDeviceId: 'venue-usb',
+        mpvAudioDeviceId: 'venue-asio',
+        previousPlayerType: 'web',
+        type: 'web',
+    });
+    await page.keyboard.press('Escape');
+    await navigateTo(page, '/settings');
+    await expect(page.getByRole('dialog', { name: 'Administrator access' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Audio player' })).toHaveCount(0);
+});
+
+test('@full only offers Web and MPV in protected playback settings and retains volume levelling', async ({
+    page,
+}) => {
     await login(page);
     await openPlaybackSettings(page);
 
@@ -96,11 +138,24 @@ test('@full exposes volume levelling for Web and MPV playback', async ({ page })
     await expect(profile).toBeVisible();
     await expect(venueBoost).toBeVisible();
 
-    await selectOption(page, audioPlayer, 'MPV');
+    await audioPlayer.click();
+    await expect(page.getByRole('option')).toHaveText(['Web', 'MPV']);
+    await page.getByRole('option', { exact: true, name: 'MPV' }).click();
     await expect(audioPlayer).toHaveValue('MPV');
     await expect(enabled).toBeVisible();
     await expect(profile).toBeVisible();
     await expect(venueBoost).toBeVisible();
+    await navigateTo(page, '/library/songs');
+    await expect(audioPlayer).toHaveCount(0);
+    await page.locator('.media-player').getByRole('button', { name: 'Settings' }).click();
+    await expect(page.getByRole('rowheader', { name: 'Audio device' })).toBeVisible();
+    await expect(page.getByRole('rowheader', { name: 'Audio player' })).toHaveCount(0);
+    await expect(page.getByRole('button', { exact: true, name: 'Reload' })).toHaveCount(0);
+    await page.reload();
+    await openPlaybackSettings(page);
+    await expect(audioPlayer).toHaveValue('MPV');
+    await selectOption(page, audioPlayer, 'Web');
+    await expect(audioPlayer).toHaveValue('Web');
 });
 
 test('@full changes venue audio controls from the player settings menu', async ({ page }) => {
@@ -114,6 +169,7 @@ test('@full changes venue audio controls from the player settings menu', async (
 
     const player = page.locator('.media-player');
     await player.getByRole('button', { name: 'Settings' }).click();
+    await expect(page.getByText('Audio player', { exact: true })).toHaveCount(0);
 
     const profile = page.getByRole('combobox', { name: 'Volume levelling profile' });
     const venueBoost = page.getByRole('combobox', { name: 'Venue output boost' });

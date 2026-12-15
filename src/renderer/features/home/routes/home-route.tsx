@@ -16,6 +16,7 @@ import stPatricksLogo from '/@/renderer/features/home/assets/katie-obriens-logo-
 import standardLogo from '/@/renderer/features/home/assets/katie-obriens-logo.webp';
 import { useSeasonalHomeLogo } from '/@/renderer/features/home/hooks/use-seasonal-home-logo';
 import { AnimatedPage } from '/@/renderer/features/shared/components/animated-page';
+import gold from '/@/renderer/features/shared/components/gold-button.module.css';
 import { PageErrorBoundary } from '/@/renderer/features/shared/components/page-error-boundary';
 import { useServerLibraryControls } from '/@/renderer/features/shared/hooks/use-server-library-controls';
 import { useAppUpdateState } from '/@/renderer/hooks/use-app-update-state';
@@ -199,7 +200,7 @@ const HomeRoute = () => {
                                             {updateReady && (
                                                 <Button
                                                     aria-label={`Install update ${updateState.version}`}
-                                                    className={styles.installUpdateButton}
+                                                    className={gold.button}
                                                     loading={installingUpdate}
                                                     onClick={handleInstallUpdate}
                                                     size="compact-sm"
