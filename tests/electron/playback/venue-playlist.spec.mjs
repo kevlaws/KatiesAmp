@@ -17,12 +17,13 @@ test.use({ appVersion: '1.22.0' });
 
 async function localMonitor({ deviceId }) {
     let current, pending, receipt;
+    let commandId = 0;
     const server = createServer(async (req, res) => {
         let body = '';
         for await (const chunk of req) body += chunk;
         const poll = JSON.parse(body);
         current = poll.current;
-        receipt = poll.receipt || receipt;
+        if (poll.receipt?.id === String(commandId)) receipt = poll.receipt;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ command: pending || null }));
         pending = null;
@@ -34,7 +35,7 @@ async function localMonitor({ deviceId }) {
             if (collection) await expect.poll(() => current?.collection).toBe(collection);
             pending = {
                 ...current,
-                id: 'switch-' + timing,
+                id: String(++commandId),
                 kind,
                 name: 'Automation ' + (kind === 'playlist' ? 'Playlist' : 'Album'),
                 remainingMs,
@@ -49,6 +50,9 @@ async function localMonitor({ deviceId }) {
                 server.closeAllConnections();
             }),
         async confirmed(status) {
+            // The player polls every 3s. A long fade can take another 7s to acknowledge
+            // once collected, so check delivery separately from the 10s receipt budget.
+            await expect.poll(() => pending, { timeout: 5000 }).toBeNull();
             await expect.poll(() => receipt?.status).toBe(status);
         },
         pairing: {
