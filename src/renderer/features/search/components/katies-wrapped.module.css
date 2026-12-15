@@ -23,6 +23,7 @@
 
 .dialog[data-modal-content] {
     position: relative;
+    min-width: 0;
     overflow: visible;
     color: white;
     background: #061d1f;

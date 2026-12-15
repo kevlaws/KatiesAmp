@@ -128,6 +128,43 @@ test('@full Katie’s Wrapped plays silently without interrupting the music or c
     await expect(page.locator('#sidebar-queue')).toContainText('Automation Track 2');
 });
 
+test('@full Katie’s Wrapped fits smaller screens and opens offline', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-31T18:00:00Z') });
+    await login(page);
+    const open = launcher(page);
+    const popup = dialog(page);
+    const film = popup.locator('video');
+    const close = popup.getByRole('button', { name: 'Close Katie’s Wrapped' });
+    const replay = popup.getByRole('button', { name: 'Replay video' });
+    await page.context().setOffline(true);
+    try {
+        for (const [width, height] of [
+            [1366, 768],
+            [1024, 600],
+            [800, 600],
+            [480, 760],
+        ]) {
+            await page.setViewportSize({ height, width });
+            await expect(open).toBeInViewport({ ratio: 0.99 });
+            const search = await page
+                .getByRole('textbox', { name: 'Search tracks or artists' })
+                .boundingBox();
+            expect((await open.boundingBox()).x).toBeGreaterThan(search.x + search.width);
+            await open.click();
+            await expect
+                .poll(() => film.evaluate((video) => video.currentTime))
+                .toBeGreaterThan(0.3);
+            await expect(film).toBeInViewport({ ratio: 0.99 });
+            await expect(close).toBeInViewport({ ratio: 0.99 });
+            await expect(replay).toBeInViewport({ ratio: 0.99 });
+            await close.click();
+            await expect(popup).toHaveCount(0);
+        }
+    } finally {
+        await page.context().setOffline(false);
+    }
+});
+
 test('@full the queue advances normally while Katie’s Wrapped is open', async ({ page }) => {
     await page.clock.install({ time: new Date('2026-12-24T18:00:00Z') });
     await login(page);
