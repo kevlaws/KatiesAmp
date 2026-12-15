@@ -16,20 +16,18 @@ import {
     SettingOption,
     SettingsSection,
 } from '/@/renderer/features/settings/components/settings-section';
-import { useCurrentServer, useMpvInitialized, usePlayerStatus } from '/@/renderer/store';
+import { useMpvInitialized, usePlayerStatus } from '/@/renderer/store';
 import {
     usePlaybackSettings,
     usePlaybackType,
     useSettingsStoreActions,
 } from '/@/renderer/store/settings.store';
 import { logger } from '/@/renderer/utils/logger';
-import { hasFeature } from '/@/shared/api/utils';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Group } from '/@/shared/components/group/group';
 import { Select } from '/@/shared/components/select/select';
 import { Switch } from '/@/shared/components/switch/switch';
 import { toast } from '/@/shared/components/toast/toast';
-import { ServerFeature } from '/@/shared/types/features-types';
 import { PlayerStatus, PlayerType } from '/@/shared/types/types';
 
 const ipc = isElectron() ? window.api.ipc : null;
@@ -124,9 +122,6 @@ export const AudioSettings = memo(() => {
     const playbackType = usePlaybackType();
     const { mediaStop } = usePlayer();
 
-    // Cleaned up server feature logic via requested hooks/utilities
-    const currentServer = useCurrentServer();
-    const isJukeboxSupported = hasFeature(currentServer, ServerFeature.JUKEBOX);
     const showRefreshButton = settings.type === PlayerType.LOCAL;
 
     const audioDevices = useAudioDevices(playbackType);
@@ -146,23 +141,11 @@ export const AudioSettings = memo(() => {
         audioDevices,
     );
 
-    // Dynamically build the options for the dropdown
     const selectData = [
-        {
-            disabled: !isElectron(),
-            label: 'MPV',
-            value: PlayerType.LOCAL,
-        },
         { label: 'Web', value: PlayerType.WEB },
+        { label: 'MPV', value: PlayerType.LOCAL },
+        ...(isCasting ? [{ disabled: true, label: 'DLNA', value: PlayerType.DLNA }] : []),
     ];
-
-    if (isJukeboxSupported) {
-        selectData.push({ label: 'Jukebox', value: PlayerType.JUKEBOX });
-    }
-
-    if (isCasting) {
-        selectData.push({ disabled: true, label: 'DLNA', value: PlayerType.DLNA });
-    }
 
     const audioOptions: SettingOption[] = [
         {
@@ -171,12 +154,13 @@ export const AudioSettings = memo(() => {
                     <Select
                         aria-label={t('setting.audioPlayer')}
                         data={selectData}
-                        defaultValue={settings.type}
                         disabled={status === PlayerStatus.PLAYING || isCasting}
                         onChange={(e) => {
-                            setSettings({ playback: { type: e as PlayerType } });
+                            if (e !== PlayerType.WEB && e !== PlayerType.LOCAL) return;
+                            setSettings({ playback: { type: e } });
                             ipc?.send('settings-set', { property: 'playbackType', value: e });
                         }}
+                        value={settings.type}
                     />
                     {showRefreshButton && (
                         <ActionIcon
@@ -193,7 +177,7 @@ export const AudioSettings = memo(() => {
                 </Group>
             ),
             description: t('setting.audioPlayer', { context: 'description' }),
-            isHidden: !isElectron() && !isJukeboxSupported,
+            isHidden: !isElectron(),
             note: status === PlayerStatus.PLAYING ? t('common.playerMustBePaused') : undefined,
             title: t('setting.audioPlayer'),
         },

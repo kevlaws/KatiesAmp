@@ -132,6 +132,9 @@ export const store = new Store<any>({
     },
 });
 
+// The main process reads this copy before the renderer migrates its saved settings.
+if (store.get('playbackType') === 'jukebox') store.set('playbackType', 'web');
+
 const ADMIN_PASSWORD_KEY = 'admin_password';
 const ADMIN_PASSWORD_MIN_LENGTH = 6;
 const ADMIN_PASSWORD_MAX_LENGTH = 128;

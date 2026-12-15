@@ -28,8 +28,6 @@ export const describePlaybackEngine = (playbackType: PlaybackEngine): string => 
     switch (playbackType) {
         case 'dlna':
             return 'Remote DLNA device';
-        case 'jukebox':
-            return 'Jellyfin jukebox';
         case 'local':
             return 'Local mpv / FFmpeg decoder';
         case 'web':
