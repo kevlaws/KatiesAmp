@@ -11,9 +11,9 @@ const playingAudioCount = (page) =>
         () => [...document.querySelectorAll('audio')].filter((audio) => !audio.paused).length,
     );
 
-const seedLegacyCrossfadeDuration = (page, duration) =>
+const seedLegacyCrossfade = (page, duration, style) =>
     page.evaluate(
-        ({ savedDuration }) =>
+        (player) =>
             new Promise((resolve, reject) => {
                 const request = indexedDB.open('keyval-store');
                 request.onerror = () => reject(request.error);
@@ -27,15 +27,88 @@ const seedLegacyCrossfadeDuration = (page, duration) =>
                     };
                     transaction.objectStore('keyval').put(
                         JSON.stringify({
-                            state: { player: { crossfadeDuration: savedDuration } },
+                            state: { player },
                             version: 3,
                         }),
                         'player-store',
                     );
                 };
             }),
-        { savedDuration: duration },
+        { crossfadeDuration: duration, crossfadeStyle: style },
     );
+
+const openPlayerSettings = (page) =>
+    page.locator('.media-player').getByRole('button', { name: 'Settings' }).click();
+
+const styleInput = (page) => page.getByRole('combobox', { exact: true, name: 'Crossfade style' });
+const slider = (page, name = 'Crossfade duration') =>
+    page.getByRole('slider', { exact: true, name });
+
+test('@full new installs use Smart Fades when analysis arrives and remember both duration settings', async ({
+    mockJellyfin,
+    page,
+}) => {
+    const state = mockJellyfin.state;
+    state.fadeUserId = '1'.repeat(32);
+    await login(page);
+    await openPlayerSettings(page);
+    const style = styleInput(page);
+    const maximum = slider(page, 'Maximum crossfade duration');
+    await expect(style).toHaveValue('Smart Fades');
+    await expect(page.getByText('Using Equal Power until fade data arrives.')).toBeVisible();
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '21');
+
+    const hash = 'b'.repeat(64);
+    state.fadeResponse = {
+        byHash: { [hash]: { duration: 60, intro: [-20], size: 100, tail: [-20], version: 1 } },
+        items: [{ hash, id: 'a'.repeat(32), protectIntro: false, stamp: 'd'.repeat(64) }],
+        revision: 'c'.repeat(64),
+        userId: state.fadeUserId,
+        version: 1,
+    };
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(maximum).toHaveAttribute('aria-valuenow', '21');
+    await expect(maximum).toBeEnabled();
+    await style.click();
+    await expect(page.getByRole('option')).toHaveText(['Equal Power', 'Smart Fades']);
+    await page.getByRole('option', { name: 'Equal Power' }).click();
+    await slider(page).press('ArrowLeft');
+    await slider(page).press('ArrowLeft');
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '19');
+
+    await style.click();
+    await page.getByRole('option', { name: 'Smart Fades' }).click();
+    await expect(maximum).toHaveAttribute('aria-valuenow', '21');
+    await maximum.press('ArrowLeft');
+    await expect(maximum).toHaveAttribute('aria-valuenow', '20');
+    await page.reload();
+    await openPlayerSettings(page);
+    await expect(style).toHaveValue('Smart Fades');
+    await expect(maximum).toHaveAttribute('aria-valuenow', '20');
+    await style.click();
+    await page.getByRole('option', { name: 'Equal Power' }).click();
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '19');
+    await page.reload();
+    await openPlayerSettings(page);
+    await expect(style).toHaveValue('Equal Power');
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '19');
+});
+
+test('@full a saved legacy style is retained but cannot be newly selected', async ({ page }) => {
+    await login(page);
+    await seedLegacyCrossfade(page, 6, 'linear');
+    await page.reload();
+    await openPlayerSettings(page);
+    const style = styleInput(page);
+    await expect(style).toHaveAttribute('placeholder', 'Previously saved style');
+    await expect(style).toHaveValue('');
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '6');
+    await style.click();
+    await expect(page.getByRole('option')).toHaveText(['Equal Power']);
+    await page.getByRole('option', { name: 'Equal Power' }).click();
+    await expect(style).toHaveValue('Equal Power');
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '6');
+});
 
 test('@full defaults crossfade to 21 seconds and preserves an edited duration', async ({
     page,
@@ -110,14 +183,12 @@ test('@full caps a 21-second crossfade to the shorter incoming track', async ({
 
 test('@full preserves a legacy five-second crossfade during store hydration', async ({ page }) => {
     await login(page);
-    await seedLegacyCrossfadeDuration(page, 5);
+    await seedLegacyCrossfade(page, 5);
 
     await page.reload();
     await page.waitForLoadState('domcontentloaded');
     await page.locator('.media-player').getByRole('button', { name: 'Settings' }).click();
 
-    await expect(page.getByRole('slider', { name: 'Crossfade duration' })).toHaveAttribute(
-        'aria-valuenow',
-        '5',
-    );
+    await expect(styleInput(page)).toHaveValue('Equal Power');
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '5');
 });

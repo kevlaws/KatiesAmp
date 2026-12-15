@@ -142,6 +142,7 @@ interface State {
         seekToTimestamp: string;
         shuffle: PlayerShuffle;
         speed: number;
+        standardCrossfadeDuration?: number;
         status: PlayerStatus;
         transitionType: PlayerStyle;
         volume: number;
@@ -359,13 +360,15 @@ function generateShuffledIndexes(length: number): number[] {
     return shuffleInPlace(indexes);
 }
 
+const MAX_CROSSFADE_SECONDS = 21;
+
 const initialState: State = {
     fadeToNextActive: false,
     hydrated: false,
     mpvInitialized: false,
     player: {
-        crossfadeDuration: 21,
-        crossfadeStyle: CrossfadeStyle.EQUAL_POWER,
+        crossfadeDuration: MAX_CROSSFADE_SECONDS,
+        crossfadeStyle: CrossfadeStyle.SMART,
         index: -1,
         muted: false,
         pauseOnNextSongEnd: false,
@@ -1835,13 +1838,25 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                 ...initialState,
                 setCrossfadeDuration: (duration: number) => {
                     set((state) => {
-                        const normalizedDuration = Math.max(3, Math.min(21, duration));
+                        const normalizedDuration = Math.max(
+                            3,
+                            Math.min(MAX_CROSSFADE_SECONDS, duration),
+                        );
                         state.player.crossfadeDuration = normalizedDuration;
                     });
                 },
                 setCrossfadeStyle: (style: CrossfadeStyle) => {
-                    set((state) => {
-                        state.player.crossfadeStyle = style;
+                    set(({ player }) => {
+                        if (style === player.crossfadeStyle) return;
+
+                        if (style === CrossfadeStyle.SMART) {
+                            player.standardCrossfadeDuration = player.crossfadeDuration;
+                            player.crossfadeDuration = MAX_CROSSFADE_SECONDS;
+                        } else if (player.crossfadeStyle === CrossfadeStyle.SMART) {
+                            player.crossfadeDuration =
+                                player.standardCrossfadeDuration ?? MAX_CROSSFADE_SECONDS;
+                        }
+                        player.crossfadeStyle = style;
                     });
                 },
                 setPauseOnNextSongEnd: (value: boolean) => {
@@ -2028,6 +2043,10 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                 const merged = merge(currentState, persistedState);
 
                 if (merged.player) {
+                    // Older installs could save a duration without a style. Keep their old default.
+                    if (persistedState?.player && persistedState.player.crossfadeStyle == null) {
+                        merged.player.crossfadeStyle = CrossfadeStyle.EQUAL_POWER;
+                    }
                     merged.player.volume = Math.min(100, Math.max(0, merged.player.volume));
                 }
 

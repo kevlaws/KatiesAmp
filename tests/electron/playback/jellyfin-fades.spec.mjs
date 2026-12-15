@@ -152,6 +152,11 @@ test('@full Smart Fades restores Protect Intro and a matching download after an 
         { ...scope, id, url },
     );
     await expect.poll(() => protect(page, true)).toBe(true);
+    await page.locator('.media-player').getByRole('button', { name: 'Settings' }).click();
+    const maximum = (win) => win.getByRole('slider', { name: 'Maximum crossfade duration' });
+    await expect(maximum(page)).toHaveAttribute('aria-valuenow', '21');
+    await maximum(page).press('ArrowLeft');
+    await expect(maximum(page)).toHaveAttribute('aria-valuenow', '20');
     await electronApp.close();
     mockJellyfin.setAvailable(false);
     const restarted = await launchKatiesAmp({ appVersion, mockJellyfin, userDataDirectory });
@@ -160,6 +165,15 @@ test('@full Smart Fades restores Protect Intro and a matching download after an 
         await offline.waitForLoadState('domcontentloaded');
         await expect.poll(() => protect(offline, true), { timeout: 20000 }).toBe(true);
         expect(await offline.evaluate(() => window.api.offline.pairingStatus().paired)).toBe(false);
+        await expect(offline.getByText('Server unavailable', { exact: true })).toBeVisible();
+        await offline.locator('.media-player').getByRole('button', { name: 'Settings' }).click();
+        await expect(offline.getByRole('combobox', { name: 'Crossfade style' })).toHaveValue(
+            'Smart Fades',
+        );
+        await expect(maximum(offline)).toHaveAttribute('aria-valuenow', '20');
+        await expect(offline.getByText('Using Equal Power until fade data arrives.')).toHaveCount(
+            0,
+        );
     } finally {
         await restarted.close().catch(() => {});
     }
