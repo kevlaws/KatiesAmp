@@ -46,7 +46,8 @@ const ResourceDocumentList = ({
             });
             const activeServer = useAuthStore.getState().currentServer;
             if (activeServer?.id !== serverId || activeServer.userId !== userId) return;
-            await window.api.utils.openResourcePdf(bytes, document.name);
+            const opened = await window.api.utils.openResourcePdf(bytes, document.name);
+            if (!opened) toast.error({ message: t('page.sidebar.resourceDisplayError') });
         },
         onError: (error, document) => {
             logger.warn('Could not open a venue resource', {
