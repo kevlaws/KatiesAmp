@@ -24,7 +24,7 @@ const guidePdf = (colour) => {
 const watchForExternalViewer = (electronApp) =>
     electronApp.evaluate(({ app, BrowserWindow, shell }) => {
         const [player] = BrowserWindow.getAllWindows();
-        const state = (globalThis.resources = { player, launches: [], shown: [] });
+        const state = (globalThis.resources = { launches: [], player, shown: [] });
         // Opening the OS reader would reuse its last screen, potentially the public one.
         shell.openPath = shell.openExternal = async (path) => {
             state.launches.push(path);
@@ -126,7 +126,7 @@ test('@full lists shared resource PDFs and opens the latest copy without interru
     await expect.poll(() => pdfColour(electronApp)).toEqual([255, 0, 0]);
     expect(
         await electronApp.evaluate(() => {
-            const { player, guide, shown } = globalThis.resources;
+            const { guide, player, shown } = globalThis.resources;
             const pdf = guide();
             return {
                 independent: !pdf.getParentWindow() && !pdf.isModal() && !pdf.isAlwaysOnTop(),
@@ -195,7 +195,7 @@ test('@smoke confines every resource to the current player display and refuses a
         const width = Math.floor(area.width / 2);
         const screens = [0, 1].map((id) => {
             const bounds = { ...area, width, x: area.x + width * id };
-            return { id, bounds, workArea: bounds };
+            return { bounds, id, workArea: bounds };
         });
         screen.getAllDisplays = () => screens;
         screen.getPrimaryDisplay = () => screens[0];
