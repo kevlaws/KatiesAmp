@@ -15,7 +15,7 @@ const openItem = async (path: string) => {
     return ipcRenderer.invoke('open-item', path);
 };
 
-const openResourcePdf = (bytes: Uint8Array, name: string): Promise<void> =>
+const openResourcePdf = (bytes: Uint8Array, name: string): Promise<boolean> =>
     ipcRenderer.invoke('open-resource-pdf', bytes, name);
 
 const cancelReadSongMetadata = (): void => {
