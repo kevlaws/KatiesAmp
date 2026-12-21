@@ -166,6 +166,7 @@ export const PlaylistDetailSongListHeaderFilters = ({
         defaultValue: false,
         key: 'playlist-header-collapsed',
     });
+    const toggleHeaderLabel = t(collapsed ? 'common.expand' : 'common.collapse');
 
     const tracks = useMemo(() => {
         if (!listData?.length) {
@@ -221,8 +222,10 @@ export const PlaylistDetailSongListHeaderFilters = ({
                         {mode === 'edit' ? t('common.cancel') : t('common.edit')}
                     </Button>
                 )}
-                <Tooltip label={t(`common.${collapsed ? 'expand' : 'collapse'}`, {})}>
+                <Tooltip label={toggleHeaderLabel}>
                     <ActionIcon
+                        aria-expanded={!collapsed}
+                        aria-label={toggleHeaderLabel}
                         icon={collapsed ? 'arrowDownS' : 'arrowUpS'}
                         iconProps={{ size: 'xl' }}
                         onClick={() => setCollapsed((prev) => !prev)}

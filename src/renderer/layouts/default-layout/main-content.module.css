@@ -20,20 +20,43 @@
     grid-template-columns: var(--sidebar-width) 1fr;
 }
 
-.main-content-container.right-expanded {
-    grid-template-columns: var(--sidebar-width) 1fr var(--right-sidebar-width);
-}
+.main-content-container.right-expanded:not(.vertical-layout) {
+    /* The saved widths are upper limits. Leave the library room for tracks and controls. */
+    --queue-min: 250px;
+    --navigation-min: clamp(160px, 100% - 400px - var(--queue-min), 260px);
+    --navigation-max: var(--sidebar-width);
+    --library-min: min(500px, 100% - var(--navigation-min) - var(--queue-min));
 
-.main-content-container.sidebar-collapsed.right-expanded {
-    grid-template-columns: 80px 1fr var(--right-sidebar-width);
+    grid-template-columns:
+        minmax(var(--navigation-min), var(--navigation-max))
+        minmax(var(--library-min), 1fr)
+        minmax(var(--queue-min), var(--right-sidebar-width));
+
+    &.sidebar-collapsed {
+        --navigation-min: 80px;
+        --navigation-max: 80px;
+    }
+
+    .main-content-body {
+        container: queue-library / inline-size;
+    }
 }
 
 .main-content-container.vertical-layout {
     grid-template-areas:
         'sidebar .'
         'sidebar right-sidebar';
-    grid-template-rows: minmax(0, 1fr) var(--right-sidebar-height);
+    grid-template-rows: minmax(0, 1fr) min(var(--right-sidebar-height), max(256px, 100% - 360px));
     grid-template-columns: var(--sidebar-width) 1fr;
+
+    .main-content-body {
+        container: queue-library / size;
+    }
+
+    /* On very short screens let the header scroll away instead of hiding the track list. */
+    .main-content-body-scroll > main {
+        min-height: 340px;
+    }
 }
 
 .main-content-container.sidebar-collapsed.vertical-layout {

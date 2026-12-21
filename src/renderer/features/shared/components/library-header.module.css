@@ -64,48 +64,125 @@
         }
     }
 
-    &.compact {
-        min-height: unset;
-        padding: var(--theme-spacing-md) var(--theme-spacing-xs);
+    /* Keep the first album tracks in view alongside the queue. */
+    @container queue-library (width < $mantine-breakpoint-sm) {
+        &.album {
+            --cover-size: clamp(4rem, 18cqi, 8rem);
 
-        :global(.item-image-placeholder) {
-            width: 250px !important;
-            height: 250px;
-        }
+            grid-template-areas: 'image info';
+            grid-template-rows: auto;
+            grid-template-columns: var(--cover-size) minmax(0, 1fr);
+            padding: var(--theme-spacing-sm) var(--theme-spacing-md);
 
-        .image {
-            width: 250px !important;
-            height: 250px;
-        }
-
-        @container (min-width: $mantine-breakpoint-sm) {
-            grid-template-columns: 200px minmax(0, 1fr);
-            min-height: unset;
-            padding: var(--theme-spacing-md) var(--theme-spacing-sm);
-
-            .image {
-                width: 200px !important;
-                height: 200px;
+            .image,
+            :global(.item-image-placeholder) {
+                width: var(--cover-size) !important;
+                height: var(--cover-size);
             }
 
-            :global(.item-image-placeholder) {
-                width: 200px !important;
-                height: 200px;
+            .metadata-section {
+                gap: var(--theme-spacing-xs);
+                align-items: flex-start;
+                text-align: left;
+            }
+
+            .title {
+                display: -webkit-box;
+                overflow: hidden;
+                -webkit-line-clamp: 2;
+                line-clamp: 2;
+                font-size: clamp(1.25rem, 4.5cqi, 1.75rem) !important;
+                overflow-wrap: anywhere;
+                -webkit-box-orient: vertical;
+            }
+
+            .library-header-menu {
+                align-items: flex-start;
+            }
+        }
+    }
+
+    &.compact {
+        --cover-size: 200px;
+
+        grid-template-areas: 'image info';
+        grid-template-rows: auto;
+        grid-template-columns: var(--cover-size) minmax(0, 1fr);
+        min-height: unset;
+        padding: var(--theme-spacing-md) var(--theme-spacing-sm);
+
+        .image,
+        :global(.item-image-placeholder) {
+            width: var(--cover-size) !important;
+            height: var(--cover-size);
+        }
+
+        /* Reserve the top line for the playlist label and expanding search field. */
+        .item-type {
+            display: flex;
+            align-items: center;
+            min-height: 36px;
+        }
+
+        .title {
+            display: -webkit-box;
+            overflow: hidden;
+            -webkit-line-clamp: 3;
+            line-clamp: 3;
+            overflow-wrap: anywhere;
+            -webkit-box-orient: vertical;
+        }
+
+        /* Keep the playlist controls alongside the cover when sidebars narrow the page. */
+        @container (width < $mantine-breakpoint-sm) {
+            --cover-size: clamp(4rem, 20cqi, 9rem);
+
+            padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+
+            .top-right {
+                top: var(--theme-spacing-sm);
+            }
+
+            .metadata-section {
+                gap: var(--theme-spacing-xs);
+                align-items: flex-start;
+                text-align: left;
+            }
+
+            .title {
+                -webkit-line-clamp: 2;
+                line-clamp: 2;
+                font-size: clamp(1.25rem, 4.5cqi, 1.75rem) !important;
+            }
+
+            .library-header-menu {
+                flex-direction: row;
+                justify-content: flex-start;
             }
         }
 
         @container (min-width: $mantine-breakpoint-lg) {
-            grid-template-columns: 200px minmax(0, 1fr);
-            padding: var(--theme-spacing-md) var(--theme-spacing-md);
+            padding: var(--theme-spacing-md);
+        }
 
-            .image {
-                width: 200px !important;
-                height: 200px;
+        /* A bottom queue leaves less height, even when the library is wide. */
+        @container queue-library (height < 480px) {
+            --cover-size: 80px;
+
+            padding: 2px var(--theme-spacing-md);
+
+            .top-right {
+                top: 2px;
             }
 
-            :global(.item-image-placeholder) {
-                width: 200px !important;
-                height: 200px;
+            .metadata-section {
+                gap: 0;
+            }
+
+            .title {
+                -webkit-line-clamp: 1;
+                line-clamp: 1;
+                font-size: 1.125rem !important;
             }
         }
     }

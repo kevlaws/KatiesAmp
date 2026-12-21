@@ -119,6 +119,77 @@ test('@full loads playlists from Jellyfin', async ({ page }) => {
     });
 });
 
+test('@full keeps playlist tracks accessible on smaller screens with either header layout', async ({
+    page,
+}) => {
+    const small = { height: 720, width: 1024 };
+    await page.setViewportSize(small);
+    await navigateTo(page, '/playlists/playlist-1/songs');
+    const main = page.getByRole('main');
+    const collapse = main.getByRole('button', { exact: true, name: 'Collapse' });
+    const expand = main.getByRole('button', { exact: true, name: 'Expand' });
+    const first = getSongCell(main, 'Automation Track 1');
+    const last = getSongCell(main, 'Automation Track 6');
+    const fullyVisible = { ratio: 0.99 };
+
+    await expect(page.locator('#left-sidebar')).toBeInViewport();
+    await expect(collapse).toBeInViewport(fullyVisible);
+    await expect(main.getByRole('button', { exact: true, name: 'Play' })).toBeInViewport(
+        fullyVisible,
+    );
+    await expect(first).toBeInViewport(fullyVisible);
+    await expect(getSongCell(main, 'Automation Track 4')).toBeInViewport(fullyVisible);
+
+    await collapse.click();
+    await expect(expand).toBeInViewport(fullyVisible);
+    await expect(first).toBeInViewport(fullyVisible);
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await expect(expand).toBeInViewport(fullyVisible);
+    await expand.click();
+    await expect(collapse).toBeInViewport(fullyVisible);
+    await expect(last).toBeInViewport(fullyVisible);
+
+    await page.setViewportSize(small);
+    await expect(collapse).toBeInViewport(fullyVisible);
+    await expect(getSongCell(main, 'Automation Track 4')).toBeInViewport(fullyVisible);
+    await expect(last).not.toBeInViewport();
+    await first.hover();
+    await page.mouse.wheel(0, 500);
+    await expect(last).toBeInViewport(fullyVisible);
+    await last.click({ button: 'right' });
+    await expect(
+        page.getByRole('menuitem', { exact: true, name: 'Add to queue next' }),
+    ).toBeInViewport(fullyVisible);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.media-player')).toBeInViewport(fullyVisible);
+});
+
+test('@full keeps long playlist names clear of search on short screens', async ({
+    mockJellyfin,
+    page,
+}) => {
+    const name =
+        'Between Artists PEAK HOURS ONLY (Fri/Sat) - Live music, winter bank holidays and special events across all venues';
+    mockJellyfin.state.library.playlist.Name = name;
+    await page.setViewportSize({ height: 600, width: 1024 });
+    await navigateTo(page, '/playlists/playlist-1/songs');
+    const main = page.getByRole('main');
+    const title = main.getByRole('heading', { level: 1, name });
+    await expect(title).toHaveAttribute('title', name);
+    const search = main.getByRole('textbox');
+    await search.focus();
+    for (const size of [
+        { height: 600, width: 1024 },
+        { height: 768, width: 1366 },
+    ]) {
+        await page.setViewportSize(size);
+        await expect(search).toBeFocused();
+        await expect(getSongCell(main, 'Automation Track 2')).toBeInViewport({ ratio: 0.99 });
+        const field = await search.boundingBox();
+        expect((await title.boundingBox()).y).toBeGreaterThanOrEqual(field.y + field.height);
+    }
+});
+
 test('@full keeps playlist track menus focused on playback and queue actions', async ({ page }) => {
     await navigateTo(page, '/playlists/playlist-1/songs');
     await expect(page.getByRole('heading', { level: 1, name: 'Automation Playlist' })).toBeVisible({

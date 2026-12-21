@@ -5,4 +5,8 @@
     @container (min-width: $mantine-breakpoint-sm) {
         justify-content: flex-start;
     }
+
+    @container queue-library (width < $mantine-breakpoint-sm) {
+        justify-content: flex-start;
+    }
 }
