@@ -1283,7 +1283,10 @@ export const JellyfinController: InternalControllerEndpoint = {
         });
 
         if (res.status !== 200) {
-            throw new Error('Failed to get playlist song list');
+            // Keep the status for offline maintenance without exposing the request or response body.
+            throw Object.assign(new Error('Failed to get playlist song list'), {
+                httpStatus: res.status,
+            });
         }
 
         return {

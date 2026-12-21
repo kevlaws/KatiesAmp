@@ -6,6 +6,10 @@ import { useEffect } from 'react';
 
 import { api } from '/@/renderer/api';
 import { refreshOfflineDownloads } from '/@/renderer/features/offline/offline-download.store';
+import {
+    createOfflinePlaylistBackoff,
+    getPlaylistLookupStatus,
+} from '/@/renderer/features/offline/utils/offline-playlist-backoff';
 import { createOfflineSyncScheduler } from '/@/renderer/features/offline/utils/offline-sync-scheduler';
 import { getAlbumSongsById } from '/@/renderer/features/player/utils';
 import { subscribePlayerStatus, usePlayerStoreBase } from '/@/renderer/store/player.store';
@@ -103,7 +107,11 @@ export const syncManagedOfflinePlaylist = async (serverId: string, playlistId: s
         });
         await syncTracks(playlist, response.items, true);
     } catch (error) {
-        logger.warn('Offline playlist synchronization failed', { error, playlistId, serverId });
+        logger.warn('Offline playlist synchronization failed', {
+            playlistId,
+            serverId,
+            status: getPlaylistLookupStatus(error),
+        });
     }
 };
 
@@ -111,25 +119,54 @@ export const useOfflinePlaylistSync = (
     enabled: boolean,
     queryClient: QueryClient,
     serverId: string,
+    userId: null | string | undefined,
 ) => {
     useEffect(() => {
         if (!enabled || !isElectron() || !serverId) return;
 
+        const backoff = createOfflinePlaylistBackoff();
+        const controller = new AbortController();
+        const { signal } = controller;
+
         const syncAll = async () => {
             let attempted = false;
+            let refreshNeeded = false;
             try {
                 const [albums, playlists] = await Promise.all([
                     window.api.offline.listAlbums(),
                     window.api.offline.listPlaylists(),
                 ]);
                 for (const playlist of playlists) {
+                    if (signal.aborted) break;
                     if (playlist.serverId !== serverId) continue;
+                    // Keep the scheduler's normal cooldown even if every saved ID is waiting.
                     attempted = true;
+                    if (backoff.isDeferred(playlist.id)) continue;
+                    let response: PlaylistSongListResponse;
                     try {
-                        const response = await api.controller.getPlaylistSongList({
-                            apiClientProps: { serverId },
+                        response = await api.controller.getPlaylistSongList({
+                            apiClientProps: { serverId, signal },
                             query: { id: playlist.id },
                         });
+                    } catch (error) {
+                        if (signal.aborted) break;
+                        const status = getPlaylistLookupStatus(error);
+                        const retryHours = backoff.defer(playlist.id, status);
+                        const details = { playlistId: playlist.id, serverId, status };
+                        if (retryHours) {
+                            logger.info('Offline playlist unavailable, delaying retry', {
+                                ...details,
+                                retryHours,
+                            });
+                        } else {
+                            logger.warn('Offline playlist lookup failed', details);
+                        }
+                        continue;
+                    }
+                    if (signal.aborted) break;
+                    backoff.clear(playlist.id);
+                    refreshNeeded = true;
+                    try {
                         await syncTracks(playlist, response.items);
                     } catch (error) {
                         logger.warn('Offline playlist synchronization failed', {
@@ -140,8 +177,10 @@ export const useOfflinePlaylistSync = (
                     }
                 }
                 for (const album of albums) {
+                    if (signal.aborted) break;
                     if (album.serverId !== serverId || album.automatic) continue;
                     attempted = true;
+                    refreshNeeded = true;
                     try {
                         const response = await getAlbumSongsById({
                             forceRefresh: true,
@@ -149,7 +188,7 @@ export const useOfflinePlaylistSync = (
                             queryClient,
                             serverId,
                         });
-                        await syncAlbumTracks(album, response.items);
+                        if (!signal.aborted) await syncAlbumTracks(album, response.items);
                     } catch (error) {
                         logger.warn('Offline album synchronization failed', {
                             albumId: album.id,
@@ -159,7 +198,7 @@ export const useOfflinePlaylistSync = (
                     }
                 }
             } finally {
-                if (attempted) {
+                if (refreshNeeded && !signal.aborted) {
                     await Promise.all([
                         refreshOfflineDownloads(),
                         queryClient.invalidateQueries({
@@ -194,7 +233,10 @@ export const useOfflinePlaylistSync = (
             }
 
             const response = event.query.state.data as PlaylistSongListResponse | undefined;
-            if (!response?.items) return;
+            if (!response?.items || response.error || event.action.manual) return;
+
+            // A fresh song list for this exact ID confirms that access has returned.
+            backoff.clear(key[3]);
 
             window.api.offline
                 .listPlaylists()
@@ -203,7 +245,11 @@ export const useOfflinePlaylistSync = (
                         (playlist) => playlist.serverId === serverId && playlist.id === key[3],
                     ),
                 )
-                .then((playlist) => playlist && syncTracks(playlist, response.items, true))
+                .then((playlist) =>
+                    playlist && !signal.aborted
+                        ? syncTracks(playlist, response.items, true)
+                        : undefined,
+                )
                 .catch((error) =>
                     logger.warn('Offline playlist synchronization failed', {
                         error,
@@ -226,6 +272,7 @@ export const useOfflinePlaylistSync = (
         void scheduler.request({ immediate: true });
 
         return () => {
+            controller.abort();
             scheduler.dispose();
             window.clearInterval(interval);
             unsubscribe();
@@ -233,5 +280,5 @@ export const useOfflinePlaylistSync = (
             window.removeEventListener('focus', handleSync);
             window.removeEventListener('online', handleOnline);
         };
-    }, [enabled, queryClient, serverId]);
+    }, [enabled, queryClient, serverId, userId]);
 };
