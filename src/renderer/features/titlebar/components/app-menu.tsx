@@ -336,6 +336,9 @@ export const AppMenu = () => {
                     component: (
                         <Group gap="xs" grow pb="xs" pt="sm" px="xs" w="100%">
                             <ActionIcon
+                                aria-label={t('setting.sidePlayQueueLayout', {
+                                    context: 'optionHorizontal',
+                                })}
                                 icon="layoutPanelRight"
                                 iconProps={{
                                     size: 'xl',
@@ -355,6 +358,9 @@ export const AppMenu = () => {
                                 }
                             />
                             <ActionIcon
+                                aria-label={t('setting.sidePlayQueueLayout', {
+                                    context: 'optionVertical',
+                                })}
                                 icon="layoutPanelBottom"
                                 iconProps={{
                                     size: 'xl',

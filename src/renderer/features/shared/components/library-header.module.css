@@ -64,6 +64,44 @@
         }
     }
 
+    /* Keep the first album tracks in view alongside the queue. */
+    @container queue-library (width < $mantine-breakpoint-sm) {
+        &.album {
+            --cover-size: clamp(4rem, 18cqi, 8rem);
+
+            grid-template-areas: 'image info';
+            grid-template-rows: auto;
+            grid-template-columns: var(--cover-size) minmax(0, 1fr);
+            padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+
+            .image,
+            :global(.item-image-placeholder) {
+                width: var(--cover-size) !important;
+                height: var(--cover-size);
+            }
+
+            .metadata-section {
+                gap: var(--theme-spacing-xs);
+                align-items: flex-start;
+                text-align: left;
+            }
+
+            .title {
+                display: -webkit-box;
+                overflow: hidden;
+                -webkit-line-clamp: 2;
+                line-clamp: 2;
+                font-size: clamp(1.25rem, 4.5cqi, 1.75rem) !important;
+                overflow-wrap: anywhere;
+                -webkit-box-orient: vertical;
+            }
+
+            .library-header-menu {
+                align-items: flex-start;
+            }
+        }
+    }
+
     &.compact {
         --cover-size: 200px;
 
@@ -125,6 +163,27 @@
 
         @container (min-width: $mantine-breakpoint-lg) {
             padding: var(--theme-spacing-md);
+        }
+
+        /* A bottom queue leaves less height, even when the library is wide. */
+        @container queue-library (height < 480px) {
+            --cover-size: 80px;
+
+            padding: 2px var(--theme-spacing-md);
+
+            .top-right {
+                top: 2px;
+            }
+
+            .metadata-section {
+                gap: 0;
+            }
+
+            .title {
+                -webkit-line-clamp: 1;
+                line-clamp: 1;
+                font-size: 1.125rem !important;
+            }
         }
     }
 }
