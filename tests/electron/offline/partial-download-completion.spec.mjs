@@ -95,14 +95,17 @@ test('@nightly restores a missing middle track in server order', async ({ mockJe
     await login(page);
     await downloadAlbum(page);
 
+    const serverOrder = ['song-1', 'song-2', 'song-3', 'song-4', 'song-5', 'song-6'];
+    const downloadCounts = () => serverOrder.map((id) => downloadRequestCount(mockJellyfin, id));
+    const before = downloadCounts();
     const result = await page.evaluate(
-        async ({ serverUrl }) => {
+        async ({ serverOrder, serverUrl }) => {
             const [album] = await window.api.offline.listAlbums();
             const entries = await window.api.offline.list();
-            const originalOrder = album.songIds;
-            const tracks = entries.map((entry) => ({
-                song: entry.song,
-                url: `${serverUrl}/Items/${entry.song.id}/Download`,
+            const entriesById = new Map(entries.map((entry) => [entry.song.id, entry.song]));
+            const tracks = serverOrder.map((id) => ({
+                song: entriesById.get(id),
+                url: `${serverUrl}/Items/${id}/Download`,
             }));
             await window.api.offline.syncAlbum({
                 album,
@@ -115,16 +118,18 @@ test('@nightly restores a missing middle track in server order', async ({ mockJe
                 tracks,
             });
             return {
-                originalOrder,
+                originalOrder: album.songIds,
                 reducedOrder,
                 restoredOrder: (await window.api.offline.listAlbums())[0].songIds,
             };
         },
-        { serverUrl: mockJellyfin.url },
+        { serverOrder, serverUrl: mockJellyfin.url },
     );
 
-    expect(result.reducedOrder).toEqual(result.originalOrder.filter((id) => id !== 'song-3'));
-    expect(result.restoredOrder).toEqual(result.originalOrder);
+    expect(result.originalOrder).toEqual(serverOrder);
+    expect(result.reducedOrder).toEqual(serverOrder.filter((id) => id !== 'song-3'));
+    expect(result.restoredOrder).toEqual(serverOrder);
+    expect(downloadCounts()).toEqual(before.map((count, index) => count + Number(index === 2)));
 });
 
 test('@nightly completes a partial playlist from its context menu', async ({
@@ -152,7 +157,7 @@ test('@nightly completes a partial playlist from its context menu', async ({
             return [songId, downloadRequestCount(mockJellyfin, songId)];
         }),
     );
-    await removeOfflineTrack(page, 'Automation Track 6');
+    await removeOfflineTrack(page, 'Automation Track 1');
     await waitForOfflineEntryCount(page, 5);
 
     await navigateTo(page, '/playlists');
@@ -170,8 +175,8 @@ test('@nightly completes a partial playlist from its context menu', async ({
     await completeAction.click();
 
     await waitForOfflineEntryCount(page, 6);
-    expect(downloadRequestCount(mockJellyfin, 'song-6')).toBe(requestCountsBefore['song-6'] + 1);
-    for (const songId of ['song-1', 'song-2', 'song-3', 'song-4', 'song-5']) {
+    expect(downloadRequestCount(mockJellyfin, 'song-1')).toBe(requestCountsBefore['song-1'] + 1);
+    for (const songId of ['song-2', 'song-3', 'song-4', 'song-5', 'song-6']) {
         expect(downloadRequestCount(mockJellyfin, songId)).toBe(requestCountsBefore[songId]);
     }
 
