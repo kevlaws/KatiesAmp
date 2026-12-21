@@ -65,48 +65,66 @@
     }
 
     &.compact {
+        --cover-size: 200px;
+
+        grid-template-areas: 'image info';
+        grid-template-rows: auto;
+        grid-template-columns: var(--cover-size) minmax(0, 1fr);
         min-height: unset;
-        padding: var(--theme-spacing-md) var(--theme-spacing-xs);
+        padding: var(--theme-spacing-md) var(--theme-spacing-sm);
 
+        .image,
         :global(.item-image-placeholder) {
-            width: 250px !important;
-            height: 250px;
+            width: var(--cover-size) !important;
+            height: var(--cover-size);
         }
 
-        .image {
-            width: 250px !important;
-            height: 250px;
+        /* Reserve the top line for the playlist label and expanding search field. */
+        .item-type {
+            display: flex;
+            align-items: center;
+            min-height: 36px;
         }
 
-        @container (min-width: $mantine-breakpoint-sm) {
-            grid-template-columns: 200px minmax(0, 1fr);
-            min-height: unset;
-            padding: var(--theme-spacing-md) var(--theme-spacing-sm);
+        .title {
+            display: -webkit-box;
+            overflow: hidden;
+            -webkit-line-clamp: 3;
+            line-clamp: 3;
+            overflow-wrap: anywhere;
+            -webkit-box-orient: vertical;
+        }
 
-            .image {
-                width: 200px !important;
-                height: 200px;
+        /* Keep the playlist controls alongside the cover when sidebars narrow the page. */
+        @container (width < $mantine-breakpoint-sm) {
+            --cover-size: clamp(4rem, 20cqi, 9rem);
+
+            padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+
+            .top-right {
+                top: var(--theme-spacing-sm);
             }
 
-            :global(.item-image-placeholder) {
-                width: 200px !important;
-                height: 200px;
+            .metadata-section {
+                gap: var(--theme-spacing-xs);
+                align-items: flex-start;
+                text-align: left;
+            }
+
+            .title {
+                -webkit-line-clamp: 2;
+                line-clamp: 2;
+                font-size: clamp(1.25rem, 4.5cqi, 1.75rem) !important;
+            }
+
+            .library-header-menu {
+                flex-direction: row;
+                justify-content: flex-start;
             }
         }
 
         @container (min-width: $mantine-breakpoint-lg) {
-            grid-template-columns: 200px minmax(0, 1fr);
-            padding: var(--theme-spacing-md) var(--theme-spacing-md);
-
-            .image {
-                width: 200px !important;
-                height: 200px;
-            }
-
-            :global(.item-image-placeholder) {
-                width: 200px !important;
-                height: 200px;
-            }
+            padding: var(--theme-spacing-md);
         }
     }
 }

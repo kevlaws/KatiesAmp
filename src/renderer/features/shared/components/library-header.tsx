@@ -253,6 +253,7 @@ export const LibraryHeader = forwardRef(
                             style={{
                                 fontSize: calculateTitleSize(title),
                             }}
+                            title={compact ? title : undefined}
                         >
                             {title}
                         </h1>
