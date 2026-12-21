@@ -29,7 +29,7 @@ export const AuthenticationOutlet = () => {
         startTime: automaticAlbumDownloads.startTime,
         userId,
     });
-    useOfflinePlaylistSync(authState === AuthState.VALID, queryClient, serverId);
+    useOfflinePlaylistSync(authState === AuthState.VALID, queryClient, serverId, userId);
     useServerLibraryAccessSync(authState === AuthState.VALID);
 
     if (authState === AuthState.LOADING) {
