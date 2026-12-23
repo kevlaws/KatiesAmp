@@ -1,4 +1,6 @@
 import type {
+    AutomaticAlbumResult,
+    AutomaticScan,
     OfflineAlbum,
     OfflineAlbumSyncRequest,
     OfflineAlbumSyncResult,
@@ -86,6 +88,13 @@ const syncPlaylist = (request: OfflinePlaylistSyncRequest): Promise<OfflinePlayl
     ipcRenderer.invoke('offline-playlist-sync', request);
 
 export const offline = {
+    automaticAlbum: (
+        scan: AutomaticScan,
+        request: OfflineAlbumSyncRequest,
+    ): Promise<AutomaticAlbumResult> =>
+        ipcRenderer.invoke('offline-automatic-album', scan, request),
+    automaticWindow: (id: string, protectedIds?: string[]): void =>
+        ipcRenderer.send('offline-automatic-window', id, protectedIds),
     cancelDownload,
     clearDownloadHistory,
     companionFades: Boolean(ipcRenderer.sendSync('smart-fades-enabled')),

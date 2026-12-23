@@ -334,6 +334,31 @@ const scopeKey = (scope: FadeScope) =>
         .update(JSON.stringify([scope.serverId, scope.serverUrl.replace(/\/$/, ''), scope.userId]))
         .digest('hex');
 
+// Only a fresh, account-scoped server response can authorize a replacement.
+export function expectedAudioHash(
+    scope: FadeScope,
+    revision: string,
+    song: { _serverId: string; duration: null | number; id: string; size: null | number },
+) {
+    if (
+        song._serverId !== scope.serverId ||
+        !libraryCache ||
+        libraryCache.key !== scopeKey(scope) ||
+        libraryCache.status.revision !== revision
+    )
+        return;
+    const item = libraryCache.files.get(song.id.replaceAll('-', '').toLowerCase());
+    if (!item) return;
+    const audio = libraryCache.byHash[item.hash];
+    if (
+        !audio ||
+        (song.size && audio.size !== song.size) ||
+        (song.duration && Math.abs(audio.duration - song.duration / 1000) >= 1)
+    )
+        return;
+    return item.hash;
+}
+
 // Serialise the initial disk read, account switches and writes. No login credentials on disk.
 export function syncJellyfinFades(
     scope: FadeScope,
@@ -408,7 +433,6 @@ export function syncJellyfinFades(
     pending = task.catch(() => undefined);
     return task;
 }
-
 function parseSnapshot(body: string) {
     if (typeof body !== 'string' || body.length > 24 * 1024 * 1024)
         throw new Error('Invalid fade data');
@@ -437,25 +461,33 @@ function validateManifest(scope: FadeScope, data: unknown, previous?: LibraryCac
     }
     return { byHash, files, revision: incoming.revision, userId: incoming.userId };
 }
+
 const hashes = new Map<string, { result: Promise<string>; stamp: string }>();
-async function digest(path: string) {
-    const stat = await fs.stat(path, { bigint: true });
-    const stamp = [stat.size, stat.ctimeNs, stat.mtimeNs, stat.ino].join('/');
+export async function fileDigest(path: string, previous?: { hash: string; stamp: string }) {
+    const stamp = await fileStamp(path);
+    if (previous?.stamp === stamp) return previous;
     const saved = hashes.get(path);
-    if (saved?.stamp === stamp) return saved.result;
+    if (saved?.stamp === stamp) return { hash: await saved.result, stamp };
     const result = (async () => {
         const hash = createHash('sha256');
         for await (const bytes of createReadStream(path)) hash.update(bytes);
-        const after = await fs.stat(path, { bigint: true });
-        if ([after.size, after.ctimeNs, after.mtimeNs, after.ino].join('/') !== stamp)
-            throw new Error('Download changed during read');
+        if ((await fileStamp(path)) !== stamp) throw new Error('Download changed during read');
         return hash.digest('hex');
     })();
     hashes.set(path, { result, stamp });
     try {
-        return await result;
+        return { hash: await result, stamp };
     } catch (error) {
         if (hashes.get(path)?.result === result) hashes.delete(path);
         throw error;
     }
+}
+
+export async function fileStamp(path: string) {
+    const stat = await fs.stat(path, { bigint: true });
+    return [stat.size, stat.ctimeNs, stat.mtimeNs, stat.ino].join('/');
+}
+
+async function digest(path: string) {
+    return (await fileDigest(path)).hash;
 }

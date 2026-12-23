@@ -90,6 +90,7 @@ export async function pollVenueMonitor(
         : await post(pairing, '/api/playlist-player/switches', {
               current,
               deviceId,
+              downloadHealth: input.downloadHealth,
               receipt,
               userId,
           });

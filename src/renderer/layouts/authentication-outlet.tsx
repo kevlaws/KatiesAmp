@@ -22,12 +22,12 @@ export const AuthenticationOutlet = () => {
     useVenuePlaylistControl(authState === AuthState.VALID, serverId, userId);
     useJellyfinFadeSync(authState === AuthState.VALID);
     useAutomaticAlbumDownloads({
-        enabled: authState === AuthState.VALID && automaticAlbumDownloads.enabled,
+        enabled: automaticAlbumDownloads.enabled,
         endTime: automaticAlbumDownloads.endTime,
         queryClient,
         serverId,
         startTime: automaticAlbumDownloads.startTime,
-        userId,
+        userId: authState === AuthState.VALID ? userId : null,
     });
     useOfflinePlaylistSync(authState === AuthState.VALID, queryClient, serverId, userId);
     useServerLibraryAccessSync(authState === AuthState.VALID);

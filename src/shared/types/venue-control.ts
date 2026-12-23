@@ -1,3 +1,12 @@
+export interface DownloadHealth {
+    checkedAt: number;
+    current: number;
+    pending: number;
+    state: 'checking' | 'complete' | 'deferred' | 'disabled' | 'failed' | 'retrying' | 'waiting';
+    total: number;
+    unverified: number;
+}
+
 export type PairingResult = 'cancelled' | 'invalid' | 'paired' | 'rejected' | 'unavailable';
 
 export interface VenueCommand {
@@ -47,6 +56,7 @@ export interface VenuePoll {
     };
     current: VenuePlayback;
     deviceId: string;
+    downloadHealth?: DownloadHealth;
     receipt?: { id: string; status: 'failed' | 'playing' | 'queued' | 'unconfirmed' };
     userId: string;
 }

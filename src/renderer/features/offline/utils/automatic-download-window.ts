@@ -24,7 +24,7 @@ type AutomaticDownloadWindowSchedulerOptions = {
     deviceId: string;
     endTime: string;
     now?: () => Date;
-    onError?: (error: unknown) => void;
+    onError?: (error: unknown, retryAt?: Date) => void;
     onWindowClose: (window: AutomaticDownloadWindow) => void;
     onWindowOpen: (window: AutomaticDownloadWindow, signal: AbortSignal) => Promise<void> | void;
     scheduleTimer?: (callback: () => void, delay: number) => unknown;
@@ -154,9 +154,10 @@ export const createAutomaticDownloadWindowScheduler = ({
     let started = false;
     let timer: null | unknown = null;
 
-    const reportError = (error: unknown) => {
+    let retryTimer: null | unknown = null;
+    const reportError = (error: unknown, retryAt?: Date) => {
         try {
-            onError?.(error);
+            onError?.(error, retryAt);
         } catch {
             return;
         }
@@ -171,6 +172,8 @@ export const createAutomaticDownloadWindowScheduler = ({
     const closeWindow = () => {
         if (!activeWindow || !activeController) return;
 
+        if (retryTimer !== null) cancelTimer(retryTimer);
+        retryTimer = null;
         const closingWindow = activeWindow;
         activeWindow = null;
         activeController.abort();
@@ -188,13 +191,29 @@ export const createAutomaticDownloadWindowScheduler = ({
         activeController = new AbortController();
         const signal = activeController.signal;
 
-        try {
-            Promise.resolve(onWindowOpen(window, signal)).catch((error) => {
-                if (!signal.aborted) reportError(error);
-            });
-        } catch (error) {
-            if (!signal.aborted) reportError(error);
-        }
+        const delays = [5, 15, 30, 60];
+        let retries = 0;
+        const attempt = async () => {
+            retryTimer = null;
+            if (signal.aborted) return;
+            // Timers can resume long after their due time when Windows wakes up.
+            if (now() < window.startAt || now() >= window.endAt) {
+                evaluate();
+                return;
+            }
+            try {
+                await onWindowOpen(window, signal);
+            } catch (error) {
+                if (signal.aborted) return;
+                const delay = delays[retries++] * MINUTE_MS;
+                const retryAt = new Date(now().getTime() + delay);
+                if (Number.isFinite(delay) && retryAt < window.endAt) {
+                    retryTimer = scheduleTimer(() => void attempt(), delay);
+                    reportError(error, retryAt);
+                } else reportError(error);
+            }
+        };
+        void attempt();
     };
 
     const sameWindow = (
