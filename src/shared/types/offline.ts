@@ -1,4 +1,18 @@
 import type { Song } from '/@/shared/types/domain-types';
+import type { FadeScope } from '/@/shared/types/smart-fades';
+
+export type AutomaticAlbumResult = {
+    failed: boolean;
+    pending: string[];
+    removedSongIds: string[];
+    verified: string[];
+};
+
+export type AutomaticScan = {
+    endsAt: number;
+    id: string;
+    verification?: { revision: string; scope: FadeScope };
+};
 
 export type OfflineAlbum = {
     automatic?: boolean;
@@ -71,6 +85,7 @@ export type OfflineEntry = {
     playlistIds: string[];
     size: number;
     song: Song;
+    verified?: { hash: string; stamp: string };
 };
 
 export type OfflinePlaybackSource = {

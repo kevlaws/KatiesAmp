@@ -659,11 +659,11 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
             state.playlistSongIds = [...ids];
             state.library.playlist.ChildCount = ids.length;
         },
-        setSongDuration: (id, durationSeconds) => {
+        setSongDuration: (id, durationSeconds, frequency) => {
             const song = state.library.songs.find((item) => item.Id === id);
             if (!song) throw new Error(`Unknown mock song ${id}`);
 
-            const audio = makeWave(durationSeconds);
+            const audio = makeWave(durationSeconds, 4000, frequency);
             audioBySongId.set(id, audio);
             song.RunTimeTicks = durationSeconds * TICKS_PER_SECOND;
             song.MediaSources[0].Size = audio.length;

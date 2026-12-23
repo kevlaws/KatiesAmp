@@ -13,6 +13,23 @@ type LibraryStatus = JellyfinFadeStatus & {
     scope?: FadeScope;
 };
 const useSnapshot = create<LibraryStatus>(() => ({ count: 0 }));
+let confirmLibrary: (() => Promise<void>) | undefined;
+
+export async function confirmAutomaticLibrary(serverId: string, userId?: null | string) {
+    const confirm = confirmLibrary;
+    if (!confirm) return;
+    await confirm();
+    const { cached, revision, scope } = useSnapshot.getState();
+    if (
+        confirm === confirmLibrary &&
+        revision &&
+        scope &&
+        scope.serverId === serverId &&
+        scope.userId === userId
+    )
+        return { cached, revision, scope };
+    return undefined;
+}
 export function useJellyfinFades() {
     const server = useCurrentServer();
     const status = useSnapshot();
@@ -42,16 +59,17 @@ export function useJellyfinFadeSync(enabled: boolean) {
             return;
         const scope = { serverId, serverUrl, userId };
         const abort = new AbortController();
-        let running = false;
-        let queued = false;
+        let running: Promise<void> | undefined;
         let timer: ReturnType<typeof setTimeout>;
         let local: JellyfinFadeStatus | undefined;
-        const sync = async () => {
-            if (running) {
-                queued = true;
-                return;
-            }
-            running = true;
+        // Share the in-flight check when startup coincides with an automatic window.
+        const sync = (): Promise<void> => {
+            running ??= refresh().finally(() => {
+                running = undefined;
+            });
+            return running;
+        };
+        const refresh = async () => {
             try {
                 if (!local) {
                     local = await offline.jellyfinFades(scope);
@@ -79,21 +97,17 @@ export function useJellyfinFadeSync(enabled: boolean) {
                 // A temporary outage must not clear previously verified offline data.
                 if (!abort.signal.aborted && local?.revision)
                     useSnapshot.setState({ cached: true });
-            } finally {
-                running = false;
-                if (queued && !abort.signal.aborted) {
-                    queued = false;
-                    void sync();
-                }
             }
         };
         const clearScope = () => {
+            if (confirmLibrary === sync) confirmLibrary = undefined;
             abort.abort();
             useSnapshot.setState({ count: 0 }, true);
         };
         void sync();
         if (!enabled) return clearScope;
 
+        confirmLibrary = sync;
         const interval = setInterval(sync, 15 * 60_000);
         const unsubscribe = offline.onDownloadProgress((task) => {
             if (task.serverId !== serverId || task.state !== 'complete') return;

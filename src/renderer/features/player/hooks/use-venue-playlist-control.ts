@@ -9,6 +9,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 
 import { api } from '/@/renderer/api';
+import { getDownloadHealth } from '/@/renderer/features/offline/utils/download-health';
 import { switchVenuePlaylist } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
 import { useAuthStore } from '/@/renderer/store/auth.store';
 import {
@@ -243,6 +244,7 @@ export function useVenuePlaylistControl(
                             : undefined,
                     current: snapshot(),
                     deviceId,
+                    downloadHealth: getDownloadHealth(serverId!, userId!),
                     receipt,
                     userId: userId!,
                 });

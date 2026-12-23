@@ -212,3 +212,70 @@ test('a short configured window keeps the device delay inside the window', () =>
     assert.ok(plan.window.offsetMinutes >= 0 && plan.window.offsetMinutes < 5);
     assert.ok(plan.window.startAt < plan.window.endAt);
 });
+
+test('a temporary failure retries inside the window, without duplicating reconnects or overlapping attempts', async () => {
+    const clock = createClock(new Date(2026, 11, 22, 5, 0));
+    const calls = [],
+        errors = [];
+    let complete;
+    const scheduler = createAutomaticDownloadWindowScheduler({
+        ...clock,
+        deviceId: 'test',
+        endTime: '09:00',
+        onError: (_, retryAt) => errors.push(retryAt),
+        onWindowClose: () => {},
+        onWindowOpen: async (window, signal) => {
+            calls.push(signal);
+            if (calls.length === 1) throw Error('inventory offline');
+            if (calls.length === 2)
+                await new Promise((done) => {
+                    complete = done;
+                });
+        },
+        startTime: '04:00',
+    });
+    scheduler.start();
+    await flushPromises();
+    for (let i = 0; i < 5; i++) scheduler.refresh();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(errors, [new Date(2026, 11, 22, 5, 5)]);
+    await clock.advanceTo(errors[0]);
+    scheduler.refresh();
+    await clock.advanceTo(new Date(2026, 11, 22, 7, 0));
+    assert.equal(calls.length, 2);
+    complete();
+    await flushPromises();
+    await clock.advanceTo(new Date(2026, 11, 22, 9, 0));
+    scheduler.refresh();
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((signal) => signal.aborted));
+    scheduler.dispose();
+    assert.equal(clock.timerCount(), 0);
+});
+
+test('album retries stop after four delays or at closing and start afresh next night', async () => {
+    for (const late of [true, false]) {
+        const clock = createClock(new Date(2026, 11, 22, late ? 8 : 5, late ? 57 : 0));
+        const errors = [];
+        const scheduler = createAutomaticDownloadWindowScheduler({
+            ...clock,
+            deviceId: 'test',
+            endTime: '09:00',
+            onError: (_, retryAt) => errors.push(retryAt),
+            onWindowClose: () => {},
+            onWindowOpen: async () => {
+                throw Error('album transfer interrupted');
+            },
+            startTime: '04:00',
+        });
+        scheduler.start();
+        await flushPromises();
+        await clock.advanceTo(new Date(2026, 11, 22, 9, 0));
+        assert.equal(errors.length, late ? 1 : 5);
+        assert.equal(errors.at(-1), undefined);
+        await clock.advanceTo(new Date(2026, 11, 23, 4, 16));
+        assert.ok(errors.at(-1) > clock.now());
+        scheduler.dispose();
+        assert.equal(clock.timerCount(), 0);
+    }
+});
