@@ -157,6 +157,32 @@ test('retries folder-backed albums through the single-album Jellyfin path', asyn
     assert.equal(folderView.tracks[0].albumId, 'canonical-album-id');
 });
 
+test('startup reads one fallback album at a time and stops when the window takes over', async () => {
+    const controller = new AbortController();
+    const requested = [];
+    const client = {
+        getAlbumList: async () => response([album('a'), album('b'), album('c')]),
+        getMusicFolderList: async () => response([{ id: 'music', name: 'Music' }]),
+        getSongList: async ({ query }) => {
+            if (query.albumIds.length > 1) return response([]);
+            requested.push(query.albumIds[0]);
+            await Promise.resolve();
+            controller.abort();
+            return response([]);
+        },
+    };
+    await assert.rejects(
+        loadAutomaticAlbumInventory({
+            background: true,
+            client,
+            serverId: 'server-1',
+            signal: controller.signal,
+        }),
+        { name: 'AbortError' },
+    );
+    assert.deepEqual(requested, ['a']);
+});
+
 test('does not retain inventory from another server or invocation', async () => {
     const createClient = (serverId, folderId, albumId, trackId) => ({
         getAlbumList: async () => response([album(albumId, serverId)]),

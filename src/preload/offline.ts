@@ -1,6 +1,7 @@
 import type {
     AutomaticAlbumResult,
     AutomaticScan,
+    DownloadCheckTrack,
     OfflineAlbum,
     OfflineAlbumSyncRequest,
     OfflineAlbumSyncResult,
@@ -103,6 +104,11 @@ export const offline = {
     fadeRecording: (request: FadeRequest): Promise<FadeRecording | null> =>
         ipcRenderer.invoke('smart-fade-recording', request),
     getStorageInfo,
+    inspectDownloads: (
+        tracks: DownloadCheckTrack[],
+        verification?: AutomaticScan['verification'],
+    ): Promise<Pick<AutomaticAlbumResult, 'pending' | 'verified'>> =>
+        ipcRenderer.invoke('offline-inspect-downloads', tracks, verification),
     jellyfinFades: (scope: FadeScope, update?: FadeUpdate): Promise<JellyfinFadeStatus> =>
         ipcRenderer.invoke('jellyfin-fade-sync', scope, update),
     list,

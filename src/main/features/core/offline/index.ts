@@ -1,6 +1,7 @@
 import type {
     AutomaticAlbumResult,
     AutomaticScan,
+    DownloadCheckTrack,
     OfflineAlbum,
     OfflineAlbumSyncRequest,
     OfflineAlbumSyncResult,
@@ -287,7 +288,7 @@ const getAlbumKey = (serverId: string, albumId: string) => `${serverId}:${albumI
 const getPlaylistKey = (serverId: string, playlistId: string) => `${serverId}:${playlistId}`;
 const hashPart = (value: string) => createHash('sha256').update(value).digest('hex');
 
-const getFingerprint = (song: OfflineDownloadRequest['song']) =>
+const getFingerprint = (song: DownloadCheckTrack) =>
     JSON.stringify([
         song.updatedAt,
         song.size,
@@ -336,8 +337,8 @@ const resolveEntryPath = (fileName: string, directory = getOfflineRoot()) => {
         : null;
 };
 
-const resolveValidEntryFile = async (entry: OfflineEntry) => {
-    const filePath = resolveEntryPath(entry.fileName);
+const resolveValidEntryFile = async (entry: OfflineEntry, directory = getOfflineRoot()) => {
+    const filePath = resolveEntryPath(entry.fileName, directory);
     if (!filePath) return null;
 
     try {
@@ -1287,6 +1288,32 @@ const syncPlaylist = async (
     );
     return { ...result, playlist: result.collection as OfflinePlaylist };
 };
+
+// Startup only reads the index and file attributes. Leave hashing and repairs to the window.
+ipcMain.handle(
+    'offline-inspect-downloads',
+    async (_event, tracks: DownloadCheckTrack[], verification?: AutomaticScan['verification']) => {
+        const { entries } = await readManifest();
+        const directory = getOfflineRoot();
+        const pending: string[] = [];
+        const verified: string[] = [];
+        for (const song of tracks) {
+            if (activeScan) throw new Error('Scheduled download check started');
+            const entry = entries[getEntryKey(song._serverId, song.id)];
+            const file = entry && (await resolveValidEntryFile(entry, directory));
+            if (!file || entry.fingerprint !== getFingerprint(song)) {
+                pending.push(song.id);
+                continue;
+            }
+            if (!verification || !entry.verified) continue;
+            const expected = expectedAudioHash(verification.scope, verification.revision, song);
+            if (!expected || entry.verified.stamp !== (await fileStamp(file.filePath))) continue;
+            if (entry.verified.hash === expected) verified.push(song.id);
+            else pending.push(song.id);
+        }
+        return { pending, verified };
+    },
+);
 
 ipcMain.on('offline-automatic-window', (_event, id: string, protectedIds?: string[]) => {
     if (protectedIds) {

@@ -14,11 +14,18 @@ type LibraryStatus = JellyfinFadeStatus & {
 };
 const useSnapshot = create<LibraryStatus>(() => ({ count: 0 }));
 let confirmLibrary: (() => Promise<void>) | undefined;
+let initialSync: Promise<void> | undefined;
 
-export async function confirmAutomaticLibrary(serverId: string, userId?: null | string) {
+export async function confirmAutomaticLibrary(
+    serverId: string,
+    userId?: null | string,
+    reason: 'scheduled' | 'startup' = 'scheduled',
+) {
     const confirm = confirmLibrary;
     if (!confirm) return;
-    await confirm();
+    // The startup report can share the sign-in request without triggering another sync.
+    if (reason === 'startup') await initialSync;
+    else await confirm();
     const { cached, revision, scope } = useSnapshot.getState();
     if (
         confirm === confirmLibrary &&
@@ -100,13 +107,17 @@ export function useJellyfinFadeSync(enabled: boolean) {
             }
         };
         const clearScope = () => {
-            if (confirmLibrary === sync) confirmLibrary = undefined;
+            if (confirmLibrary === sync) {
+                confirmLibrary = undefined;
+                initialSync = undefined;
+            }
             abort.abort();
             useSnapshot.setState({ count: 0 }, true);
         };
-        void sync();
+        const initial = sync();
         if (!enabled) return clearScope;
 
+        initialSync = initial;
         confirmLibrary = sync;
         const interval = setInterval(sync, 15 * 60_000);
         const unsubscribe = offline.onDownloadProgress((task) => {
