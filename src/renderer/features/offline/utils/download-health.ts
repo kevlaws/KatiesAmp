@@ -5,7 +5,7 @@ import type { DownloadHealth } from '/@/shared/types/venue-control';
 let latest: undefined | { health: DownloadHealth; serverId: string; userId: string };
 export function downloadReport(serverId: string, userId: string) {
     const tracks = new Map<string, 'current' | 'pending' | 'unverified'>();
-    function publish(state: DownloadHealth['state']) {
+    function publish(state: DownloadHealth['state'], overnightUnverified?: number) {
         const health: DownloadHealth = {
             checkedAt: Date.now(),
             current: 0,
@@ -15,6 +15,9 @@ export function downloadReport(serverId: string, userId: string) {
             unverified: 0,
         };
         for (const status of tracks.values()) health[status]++;
+        if (health.unverified && overnightUnverified !== undefined) {
+            health.overnightUnverified = overnightUnverified;
+        }
         // Venue Monitor rejects a complete report with pending tracks and keeps the old result.
         if (state === 'complete' && health.pending > 0) health.state = 'deferred';
         latest = { health, serverId, userId };
@@ -26,6 +29,31 @@ export function downloadReport(serverId: string, userId: string) {
         },
         expect(id: string) {
             tracks.set(id, 'pending');
+        },
+        finish(source: 'scheduled' | 'startup', storage: Pick<Storage, 'getItem' | 'setItem'>) {
+            // Only the count leaves this PC. A new track must not inherit another track's warning.
+            const key = 'katiesamp-overnight-unverified:' + JSON.stringify([serverId, userId]);
+            const unresolved = new Set<string>();
+            for (const [id, status] of tracks) {
+                if (status === 'unverified') unresolved.add(id);
+            }
+            const scheduled = source === 'scheduled';
+            let confirmed = scheduled ? unresolved.size : 0;
+            try {
+                if (scheduled) {
+                    storage.setItem(key, JSON.stringify([...unresolved]));
+                } else if (unresolved.size) {
+                    const saved: unknown = JSON.parse(storage.getItem(key) ?? '[]');
+                    if (Array.isArray(saved)) {
+                        for (const id of saved) {
+                            if (unresolved.delete(id)) confirmed++;
+                        }
+                    }
+                }
+            } catch {
+                // Missing history is not evidence of a failed check. Never retry audio for it.
+            }
+            publish('complete', confirmed);
         },
         publish,
         record(ids: string[], result: Pick<AutomaticAlbumResult, 'pending' | 'verified'>) {

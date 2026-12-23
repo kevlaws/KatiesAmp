@@ -68,3 +68,36 @@ test('re-enabling checks clears disabled status, ordinary restarts do not reset 
     downloadReport('one', 'admin').enable();
     assert.equal(getDownloadHealth('one', 'admin').state, 'complete');
 });
+
+test('startup only flags the same unresolved tracks from a completed scheduled check', () => {
+    const storage = new Map();
+    const history = {
+        getItem: (key) => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, value),
+    };
+    const check = (source, ids, server = 's', account = 'a') => {
+        const report = downloadReport(server, account);
+        report.start();
+        for (const id of ids) report.expect(id);
+        report.record(ids, { pending: [], verified: [] });
+        report.finish(source, history);
+        return getDownloadHealth(server, account);
+    };
+    const ids = Array.from({ length: 2372 }, (_, i) => 'private-track-' + i);
+    assert.equal(check('startup', ids).overnightUnverified, 0);
+    assert.equal(storage.size, 0);
+    const interrupted = downloadReport('s', 'a');
+    interrupted.expect(ids[0]);
+    interrupted.record([ids[0]], { pending: [], verified: [] });
+    interrupted.publish('retrying');
+    assert.equal(check('startup', ids).overnightUnverified, 0);
+    const overnight = check('scheduled', ids);
+    assert.equal(overnight.overnightUnverified, 2372);
+    assert.equal(JSON.stringify(overnight).includes('private-track-'), false);
+    assert.equal(check('startup', ids).overnightUnverified, 2372);
+    assert.equal(check('startup', [ids[0], 'new', 'new']).overnightUnverified, 1);
+    assert.equal(check('startup', ids, 'other').overnightUnverified, 0);
+    assert.equal(check('startup', ids, 's', 'other').overnightUnverified, 0);
+    check('scheduled', []);
+    assert.equal(check('startup', ids).overnightUnverified, 0);
+});

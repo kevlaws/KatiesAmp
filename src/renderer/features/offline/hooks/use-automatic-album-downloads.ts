@@ -204,7 +204,8 @@ export const useAutomaticAlbumDownloads = ({
                 if (attempted && library?.cached)
                     throw new Error('File verification temporarily unavailable');
                 unfinished = false;
-                report.publish(deferred ? 'deferred' : 'complete');
+                if (deferred) report.publish('deferred');
+                else report.finish('scheduled', window.localStorage);
             },
             startTime,
         });
@@ -286,7 +287,7 @@ async function checkSavedTracks(serverId: string, userId: string, signal: AbortS
         if (signal.aborted) return;
         for (const id of tracks.keys()) report.expect(id);
         report.record([...tracks.keys()], result);
-        report.publish('complete');
+        report.finish('startup', window.localStorage);
     } catch (error) {
         if (signal.aborted) return;
         report.publish('failed');
