@@ -15,6 +15,8 @@ export function downloadReport(serverId: string, userId: string) {
             unverified: 0,
         };
         for (const status of tracks.values()) health[status]++;
+        // Venue Monitor rejects a complete report with pending tracks and keeps the old result.
+        if (state === 'complete' && health.pending > 0) health.state = 'deferred';
         latest = { health, serverId, userId };
     }
     return {

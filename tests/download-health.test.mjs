@@ -33,6 +33,30 @@ test('download health counts distinct songs once, including deferred and partial
     assert.equal(getDownloadHealth('server', 'account').total, 0);
 });
 
+test('a finished check reports the next window until every pending track is accounted for', () => {
+    const report = downloadReport('venue', 'player');
+    report.start();
+    const ids = ['a', 'b', 'c', 'd', 'e', 'replacement'];
+    for (const id of ids) report.expect(id);
+    report.record(ids, { pending: ['replacement'], verified: ids.slice(0, 5) });
+    report.publish('complete');
+    const result = getDownloadHealth('venue', 'player');
+    assert.deepEqual(result, {
+        checkedAt: result.checkedAt,
+        current: 5,
+        pending: 1,
+        state: 'deferred',
+        total: 6,
+        unverified: 0,
+    });
+    report.record(['replacement'], { pending: [], verified: ['replacement'] });
+    report.publish('complete');
+    const updated = getDownloadHealth('venue', 'player');
+    assert.equal(updated.state, 'complete');
+    assert.equal(updated.current, 6);
+    assert.equal(updated.pending, 0);
+});
+
 test('re-enabling checks clears disabled status, ordinary restarts do not reset a report', () => {
     const report = downloadReport('one', 'admin');
     assert.equal(getDownloadHealth('one', 'admin'), undefined);
