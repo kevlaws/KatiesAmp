@@ -36,7 +36,11 @@ async function withPairedPlayer({ electronApp, mockJellyfin, page }, run) {
         let body = '';
         for await (const part of req) body += part;
         if (req.url === '/api/playlist-player/switches') {
-            report = JSON.parse(body).downloadHealth;
+            const incoming = JSON.parse(body).downloadHealth;
+            // Match Venue Monitor's rule for completed reports, including on restart.
+            if (incoming && !(incoming.state === 'complete' && incoming.pending !== 0)) {
+                report = incoming;
+            }
             await connection;
         }
         res.setHeader('Content-Type', 'application/json');
@@ -195,7 +199,7 @@ test('@full a paired startup checks saved tracks without downloading or interrup
                 .toMatchObject({
                     current: 1,
                     pending: 1,
-                    state: 'complete',
+                    state: 'deferred',
                     total: 6,
                     unverified: 4,
                 });
@@ -208,9 +212,9 @@ test('@full a paired startup checks saved tracks without downloading or interrup
 
             // A changed server hash is pending. A stale catalogue cannot prove a match.
             setHash('d'.repeat(64));
-            await check({ current: 0, pending: 2, state: 'complete', unverified: 4 });
+            await check({ current: 0, pending: 2, state: 'deferred', unverified: 4 });
             state.fadeUnavailable = true;
-            await check({ current: 0, pending: 1, state: 'complete', unverified: 5 });
+            await check({ current: 0, pending: 1, state: 'deferred', unverified: 5 });
             await configure(60, false);
             await check({ current: 0, pending: 0, state: 'disabled', total: 0, unverified: 0 });
             expect(downloads()).toBe(count);
