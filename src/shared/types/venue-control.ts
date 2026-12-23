@@ -1,6 +1,8 @@
 export interface DownloadHealth {
     checkedAt: number;
     current: number;
+    /** Subset of unverified tracks still unresolved after a completed scheduled check. */
+    overnightUnverified?: number;
     pending: number;
     state: 'checking' | 'complete' | 'deferred' | 'disabled' | 'failed' | 'retrying' | 'waiting';
     total: number;

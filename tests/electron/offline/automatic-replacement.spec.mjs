@@ -104,7 +104,7 @@ async function withPairedPlayer({ electronApp, mockJellyfin, page }, run) {
         };
         const downloads = () =>
             state.requests.filter((req) => req.pathname.toLowerCase().endsWith('/download')).length;
-        await check({ current: 1, pending: 0, state: 'complete' });
+        await check({ current: 1, overnightUnverified: 5, pending: 0, state: 'complete' });
         expect(await onDisk()).toBe(original);
         await run({
             check,
@@ -198,6 +198,7 @@ test('@full a paired startup checks saved tracks without downloading or interrup
                 .poll(() => report(), { timeout: 20000 })
                 .toMatchObject({
                     current: 1,
+                    overnightUnverified: 4,
                     pending: 1,
                     state: 'deferred',
                     total: 6,
