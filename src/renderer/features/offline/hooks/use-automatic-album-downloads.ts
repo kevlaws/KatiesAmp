@@ -1,3 +1,4 @@
+import type { DownloadCheckTrack } from '/@/shared/types/offline';
 import type { QueryClient } from '@tanstack/react-query';
 
 import isElectron from 'is-electron';
@@ -11,8 +12,12 @@ import {
 } from '/@/renderer/features/offline/utils/automatic-album-download-state';
 import { loadAutomaticAlbumInventory } from '/@/renderer/features/offline/utils/automatic-album-inventory';
 import { createAutomaticDownloadWindowScheduler } from '/@/renderer/features/offline/utils/automatic-download-window';
-import { downloadReport } from '/@/renderer/features/offline/utils/download-health';
+import {
+    downloadReport,
+    getDownloadHealth,
+} from '/@/renderer/features/offline/utils/download-health';
 import { confirmAutomaticLibrary } from '/@/renderer/features/player/audio-player/hooks/use-jellyfin-fades';
+import { useVenuePairing } from '/@/renderer/features/player/hooks/use-venue-playlist-control';
 import { usePlayerStoreBase } from '/@/renderer/store/player.store';
 import { logger } from '/@/renderer/utils/logger';
 import { LibraryItem } from '/@/shared/types/domain-types';
@@ -43,6 +48,7 @@ export const useAutomaticAlbumDownloads = ({
             return;
         }
         report.enable();
+        const startup = new AbortController();
         const deviceId = `${getAutomaticDownloadDeviceId(window.localStorage)}:${serverId}`;
         let unfinished = false;
         const scheduler = createAutomaticDownloadWindowScheduler({
@@ -58,6 +64,7 @@ export const useAutomaticAlbumDownloads = ({
                 unfinished = false;
             },
             onWindowOpen: async (downloadWindow, signal) => {
+                startup.abort();
                 unfinished = true;
                 report.start();
                 const id = crypto.randomUUID();
@@ -211,7 +218,28 @@ export const useAutomaticAlbumDownloads = ({
         document.addEventListener('visibilitychange', handleVisibilityChange);
         scheduler.start();
 
+        // Wait for a paired connection and let playback initialise first. A scheduled check
+        // always wins, even if the window opens while a metadata request is in flight.
+        const initialState = getDownloadHealth(serverId, userId)?.state;
+        if (
+            !startup.signal.aborted &&
+            (!initialState || initialState === 'waiting' || initialState === 'checking')
+        ) {
+            const queueCheck = () => {
+                if (useVenuePairing.getState().status !== 'connected') return;
+                unsubscribe();
+                const timer = setTimeout(() => {
+                    void checkSavedTracks(serverId, userId, startup.signal);
+                }, 5000);
+                startup.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+            };
+            const unsubscribe = useVenuePairing.subscribe(queueCheck);
+            startup.signal.addEventListener('abort', unsubscribe, { once: true });
+            queueCheck();
+        }
+
         return () => {
+            startup.abort();
             scheduler.dispose();
             window.removeEventListener('focus', refreshSchedule);
             window.removeEventListener('online', refreshSchedule);
@@ -219,3 +247,49 @@ export const useAutomaticAlbumDownloads = ({
         };
     }, [enabled, endTime, queryClient, serverId, startTime, userId]);
 };
+
+async function checkSavedTracks(serverId: string, userId: string, signal: AbortSignal) {
+    const report = downloadReport(serverId, userId);
+    report.start();
+    try {
+        const { items } = await loadAutomaticAlbumInventory({
+            background: true,
+            client: api.controller,
+            serverId,
+            signal,
+        });
+        if (signal.aborted) return;
+        const tracks = new Map<string, DownloadCheckTrack>();
+        for (const item of items) {
+            if (!item.tracks.length || item.tracks.length < (item.album.songCount ?? 0))
+                throw new Error('Incomplete album inventory');
+            for (const song of item.tracks) {
+                tracks.set(song.id, {
+                    _serverId: song._serverId,
+                    bitRate: song.bitRate,
+                    codec: song.codec,
+                    container: song.container,
+                    duration: song.duration,
+                    id: song.id,
+                    sampleRate: song.sampleRate,
+                    size: song.size,
+                    updatedAt: song.updatedAt,
+                });
+            }
+        }
+        const library = await confirmAutomaticLibrary(serverId, userId, 'startup');
+        if (signal.aborted) return;
+        const result = await window.api.offline.inspectDownloads(
+            [...tracks.values()],
+            library?.cached ? undefined : library,
+        );
+        if (signal.aborted) return;
+        for (const id of tracks.keys()) report.expect(id);
+        report.record([...tracks.keys()], result);
+        report.publish('complete');
+    } catch (error) {
+        if (signal.aborted) return;
+        report.publish('failed');
+        logger.warn('Startup download check failed', { error, serverId });
+    }
+}

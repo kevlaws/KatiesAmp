@@ -7,14 +7,9 @@ import { expect, getSongCell, login, navigateTo, test } from '../fixtures/katies
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-test.use({ appVersion: '1.22.2' });
+test.use({ appVersion: '1.22.3' });
 
-test('@full automatic checks verify same-size replacements, keep good audio on failure and report to a paired monitor', async ({
-    electronApp,
-    mockJellyfin,
-    page,
-}) => {
-    test.setTimeout(140000);
+async function withPairedPlayer({ electronApp, mockJellyfin, page }, run) {
     const { state } = mockJellyfin;
     const id = 'a'.repeat(32);
     state.fadeUserId = '1'.repeat(32);
@@ -36,37 +31,47 @@ test('@full automatic checks verify same-size replacements, keep good audio on f
     };
     setHash(original);
     let report;
+    let connection;
     const monitor = createServer(async (req, res) => {
         let body = '';
         for await (const part of req) body += part;
-        if (req.url === '/api/playlist-player/switches') report = JSON.parse(body).downloadHealth;
+        if (req.url === '/api/playlist-player/switches') {
+            report = JSON.parse(body).downloadHealth;
+            await connection;
+        }
         res.setHeader('Content-Type', 'application/json');
         res.end('{"command":null}');
     });
     await new Promise((done) => monitor.listen(0, '127.0.0.1', done));
     try {
         await login(page);
-        const deviceId = await page.evaluate(() => {
-            const settings = JSON.parse(
-                localStorage.getItem('store_settings') || '{"version":39,"state":{"general":{}}}',
+        const configure = (startMinutes, enabled = true) =>
+            page.evaluate(
+                ({ enabled, startMinutes }) => {
+                    const settings = JSON.parse(
+                        localStorage.getItem('store_settings') ||
+                            '{"version":39,"state":{"general":{}}}',
+                    );
+                    settings.state.general ??= {};
+                    const time = (ms) => {
+                        const d = new Date(Date.now() + ms);
+                        return (
+                            String(d.getHours()).padStart(2, '0') +
+                            ':' +
+                            String(d.getMinutes()).padStart(2, '0')
+                        );
+                    };
+                    settings.state.general.automaticAlbumDownloads = {
+                        enabled,
+                        endTime: time(3 * 3600000),
+                        startTime: time(startMinutes * 60000),
+                    };
+                    localStorage.setItem('store_settings', JSON.stringify(settings));
+                    return JSON.parse(localStorage.getItem('store_authentication')).state.deviceId;
+                },
+                { enabled, startMinutes },
             );
-            settings.state.general ??= {};
-            const time = (ms) => {
-                const d = new Date(Date.now() + ms);
-                return (
-                    String(d.getHours()).padStart(2, '0') +
-                    ':' +
-                    String(d.getMinutes()).padStart(2, '0')
-                );
-            };
-            settings.state.general.automaticAlbumDownloads = {
-                enabled: true,
-                endTime: time(3 * 3600000),
-                startTime: time(-1200000),
-            };
-            localStorage.setItem('store_settings', JSON.stringify(settings));
-            return JSON.parse(localStorage.getItem('store_authentication')).state.deviceId;
-        });
+        const deviceId = await configure(-20);
         const profile = await electronApp.evaluate(({ app }) => app.getPath('userData'));
         await writeFile(
             join(profile, 'venue-monitor.json'),
@@ -93,67 +98,251 @@ test('@full automatic checks verify same-size replacements, keep good audio on f
             }, id);
             return digest(await readFile(file));
         };
-        await check({ current: 1, pending: 0, state: 'complete' });
-        expect(await onDisk()).toBe(original);
-        mockJellyfin.setSongDuration(id, 12, 880);
-        const replacement = await serverHash();
-        expect(replacement).not.toBe(original);
-        setHash(replacement);
-        mockJellyfin.setSongDuration(id, 12, 660);
-        await check({ current: 0, pending: 1, state: 'retrying' });
-        expect(await onDisk()).toBe(original);
-        mockJellyfin.setSongDuration(id, 12, 880);
         const downloads = () =>
             state.requests.filter((req) => req.pathname.toLowerCase().endsWith('/download')).length;
-        const before = downloads();
-        await navigateTo(page, '/library/songs');
-        await getSongCell(page, 'Automation Track 1').dblclick();
-        const pause = page.locator('.media-player').getByRole('button', { name: 'Pause' });
-        await expect(pause).toBeVisible();
-        const position = () =>
-            page.evaluate(
-                () =>
-                    [...document.querySelectorAll('audio')].find(
-                        (a) => !a.paused && a.currentSrc.startsWith('feishin-offline:'),
-                    )?.currentTime ?? 0,
-            );
-        await expect.poll(position).toBeGreaterThan(0);
-        const playing = await position();
-        await check({ current: 0, pending: 1, state: 'retrying' }, 5);
-        expect(await position()).toBeGreaterThan(playing);
-        expect(await onDisk()).toBe(original);
-        expect(downloads()).toBe(before);
-        await pause.click();
-        mockJellyfin.setInterruptedDownloadIds([id]);
-        await check({ current: 0, pending: 1, state: 'retrying' }, 15);
-        expect(await onDisk()).toBe(original);
-        expect(downloads()).toBe(before + 1);
-        await check({ current: 1, pending: 0, state: 'complete' }, 30);
-        expect(await onDisk()).toBe(replacement);
-        expect(downloads()).toBe(before + 2);
-        mockJellyfin.setFailedDownloadIds([id]);
         await check({ current: 1, pending: 0, state: 'complete' });
-        expect(downloads()).toBe(before + 2);
-        state.fadeUnavailable = true;
-        await check({ current: 0, pending: 0, state: 'retrying', unverified: 6 });
-        expect(await onDisk()).toBe(replacement);
-
-        // A new server ID must replace just that entry, even when the album count stays the same.
-        state.fadeUnavailable = false;
-        const newId = 'b'.repeat(32);
-        mockJellyfin.updateSong('song-2', { Id: newId });
-        mockJellyfin.setSongDuration(newId, 12, 550);
-        const prior = downloads();
-        await check({ current: 1, pending: 0, state: 'complete' }, 5);
-        const album = await page.evaluate(async () => (await window.api.offline.listAlbums())[0]);
-        expect(album.songIds).toHaveLength(6);
-        expect(album.songIds).toContain(newId);
-        expect(album.songIds).not.toContain('song-2');
-        expect(downloads()).toBe(prior + 1);
-        await check({ current: 1, pending: 0, state: 'complete' });
-        expect(downloads()).toBe(prior + 1);
+        expect(await onDisk()).toBe(original);
+        await run({
+            check,
+            configure,
+            downloads,
+            holdConnection: () => {
+                const { promise, resolve } = Promise.withResolvers();
+                connection = promise;
+                return resolve;
+            },
+            id,
+            onDisk,
+            original,
+            profile,
+            report: () => report,
+            serverHash,
+            setHash,
+            state,
+        });
     } finally {
         monitor.closeAllConnections();
         monitor.close();
     }
+}
+
+test('@full a paired startup checks saved tracks without downloading or interrupting playback', async ({
+    electronApp,
+    mockJellyfin,
+    page,
+}) => {
+    test.setTimeout(100000);
+    mockJellyfin.setSongDuration('song-6', 75);
+    await electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true),
+    );
+    await withPairedPlayer(
+        { electronApp, mockJellyfin, page },
+        async ({
+            check,
+            configure,
+            downloads,
+            holdConnection,
+            onDisk,
+            original,
+            profile,
+            report,
+            setHash,
+            state,
+        }) => {
+            await configure(60);
+            mockJellyfin.updateSong('song-2', { Id: 'c'.repeat(32) });
+            mockJellyfin.setSongDuration('c'.repeat(32), 12, 550);
+            const manifest = () => readFile(join(profile, 'offline', 'manifest.json'), 'utf8');
+            const before = await manifest();
+            const count = downloads();
+            const tasks = () => page.evaluate(() => window.api.offline.listDownloadTasks());
+            const originalTasks = await tasks();
+            const connect = holdConnection();
+            await page.reload();
+            await navigateTo(page, '/library/songs');
+            await getSongCell(page, 'Automation Track 6').dblclick();
+            const playing = () =>
+                page.evaluate(() => {
+                    const audio = [...document.querySelectorAll('audio')].find(
+                        (a) => !a.paused && a.currentSrc.includes('offline:'),
+                    );
+                    return (
+                        audio && {
+                            src: audio.currentSrc,
+                            time: audio.currentTime,
+                            volume: audio.volume,
+                        }
+                    );
+                });
+            // Establish a baseline after the player's normal play fade, before connecting.
+            await expect.poll(async () => (await playing())?.time).toBeGreaterThan(2);
+            const initial = await playing();
+            expect(initial.src).toContain('offline:');
+            expect(initial.volume).toBeGreaterThan(0);
+            await page.evaluate(() => {
+                const audio = [...document.querySelectorAll('audio')].find(
+                    (a) => !a.paused && a.currentSrc.includes('offline:'),
+                );
+                window.startupPlaybackEvents = [];
+                for (const event of ['pause', 'seeking', 'waiting', 'emptied', 'volumechange']) {
+                    audio.addEventListener(event, () => window.startupPlaybackEvents.push(event));
+                }
+            });
+            connect();
+            await expect
+                .poll(() => report(), { timeout: 20000 })
+                .toMatchObject({
+                    current: 1,
+                    pending: 1,
+                    state: 'complete',
+                    total: 6,
+                    unverified: 4,
+                });
+            const after = await playing();
+            expect(after.src).toBe(initial.src);
+            expect(after.time).toBeGreaterThan(initial.time);
+            expect(after.volume).toBeCloseTo(initial.volume, 4);
+            expect(await page.evaluate(() => window.startupPlaybackEvents)).toEqual([]);
+            await expect(page.locator('.media-player')).toContainText('Automation Track 6');
+
+            // A changed server hash is pending. A stale catalogue cannot prove a match.
+            setHash('d'.repeat(64));
+            await check({ current: 0, pending: 2, state: 'complete', unverified: 4 });
+            state.fadeUnavailable = true;
+            await check({ current: 0, pending: 1, state: 'complete', unverified: 5 });
+            await configure(60, false);
+            await check({ current: 0, pending: 0, state: 'disabled', total: 0, unverified: 0 });
+            expect(downloads()).toBe(count);
+            expect(await manifest()).toEqual(before);
+            expect(await onDisk()).toBe(original);
+            expect(await tasks()).toEqual(originalTasks);
+        },
+    );
+});
+
+test('@full a scheduled download takes priority over a slow startup report', async ({
+    electronApp,
+    mockJellyfin,
+    page,
+}) => {
+    test.setTimeout(80000);
+    await withPairedPlayer(
+        { electronApp, mockJellyfin, page },
+        async ({ configure, downloads, report }) => {
+            await configure(60);
+            mockJellyfin.updateSong('song-2', { Id: 'c'.repeat(32) });
+            mockJellyfin.setSongDuration('c'.repeat(32), 12, 550);
+            const before = downloads();
+            let blocked = false;
+            const release = Promise.withResolvers();
+            await page.route(
+                (url) =>
+                    url.searchParams.get('IncludeItemTypes') === 'MusicAlbum' &&
+                    url.searchParams.get('Limit') === '200',
+                async (route) => {
+                    blocked = true;
+                    await release.promise;
+                    await route.fulfill({ json: { Items: [], TotalRecordCount: 0 } });
+                },
+                { times: 1 },
+            );
+            try {
+                await page.reload();
+                await expect
+                    .poll(() => blocked && report()?.state, { timeout: 20000 })
+                    .toBe('checking');
+                expect(downloads()).toBe(before);
+                // Move past the device's start delay without waiting for the startup response.
+                await page.clock.fastForward(80 * 60000);
+                await expect
+                    .poll(() => report(), { timeout: 23000 })
+                    .toMatchObject({
+                        current: 1,
+                        pending: 0,
+                        state: 'complete',
+                        total: 6,
+                        unverified: 5,
+                    });
+                expect(downloads()).toBe(before + 1);
+            } finally {
+                release.resolve();
+            }
+            const scheduled = report();
+            // Wait for a new poll after the late response before comparing the result.
+            await expect.poll(report).not.toBe(scheduled);
+            expect(report()).toEqual(scheduled);
+            expect(downloads()).toBe(before + 1);
+        },
+    );
+});
+
+test('@full automatic checks verify same-size replacements, keep good audio on failure and report to a paired monitor', async ({
+    electronApp,
+    mockJellyfin,
+    page,
+}) => {
+    test.setTimeout(140000);
+    await withPairedPlayer(
+        { electronApp, mockJellyfin, page },
+        async ({ check, downloads, id, onDisk, original, serverHash, setHash, state }) => {
+            mockJellyfin.setSongDuration(id, 12, 880);
+            const replacement = await serverHash();
+            expect(replacement).not.toBe(original);
+            setHash(replacement);
+            mockJellyfin.setSongDuration(id, 12, 660);
+            await check({ current: 0, pending: 1, state: 'retrying' });
+            expect(await onDisk()).toBe(original);
+            mockJellyfin.setSongDuration(id, 12, 880);
+            const before = downloads();
+            await navigateTo(page, '/library/songs');
+            await getSongCell(page, 'Automation Track 1').dblclick();
+            const pause = page.locator('.media-player').getByRole('button', { name: 'Pause' });
+            await expect(pause).toBeVisible();
+            const position = () =>
+                page.evaluate(
+                    () =>
+                        [...document.querySelectorAll('audio')].find(
+                            (a) => !a.paused && a.currentSrc.startsWith('feishin-offline:'),
+                        )?.currentTime ?? 0,
+                );
+            await expect.poll(position).toBeGreaterThan(0);
+            const playing = await position();
+            await check({ current: 0, pending: 1, state: 'retrying' }, 5);
+            expect(await position()).toBeGreaterThan(playing);
+            expect(await onDisk()).toBe(original);
+            expect(downloads()).toBe(before);
+            await pause.click();
+            mockJellyfin.setInterruptedDownloadIds([id]);
+            await check({ current: 0, pending: 1, state: 'retrying' }, 15);
+            expect(await onDisk()).toBe(original);
+            expect(downloads()).toBe(before + 1);
+            await check({ current: 1, pending: 0, state: 'complete' }, 30);
+            expect(await onDisk()).toBe(replacement);
+            expect(downloads()).toBe(before + 2);
+            mockJellyfin.setFailedDownloadIds([id]);
+            await check({ current: 1, pending: 0, state: 'complete' });
+            expect(downloads()).toBe(before + 2);
+            state.fadeUnavailable = true;
+            await check({ current: 0, pending: 0, state: 'retrying', unverified: 6 });
+            expect(await onDisk()).toBe(replacement);
+
+            // A new server ID must replace just that entry, even when the album count stays the same.
+            state.fadeUnavailable = false;
+            const newId = 'b'.repeat(32);
+            mockJellyfin.updateSong('song-2', { Id: newId });
+            mockJellyfin.setSongDuration(newId, 12, 550);
+            const prior = downloads();
+            await check({ current: 1, pending: 0, state: 'complete' }, 5);
+            const album = await page.evaluate(
+                async () => (await window.api.offline.listAlbums())[0],
+            );
+            expect(album.songIds).toHaveLength(6);
+            expect(album.songIds).toContain(newId);
+            expect(album.songIds).not.toContain('song-2');
+            expect(downloads()).toBe(prior + 1);
+            await check({ current: 1, pending: 0, state: 'complete' });
+            expect(downloads()).toBe(prior + 1);
+        },
+    );
 });

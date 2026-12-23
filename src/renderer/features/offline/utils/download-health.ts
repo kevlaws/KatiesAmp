@@ -26,7 +26,7 @@ export function downloadReport(serverId: string, userId: string) {
             tracks.set(id, 'pending');
         },
         publish,
-        record(ids: string[], result: AutomaticAlbumResult) {
+        record(ids: string[], result: Pick<AutomaticAlbumResult, 'pending' | 'verified'>) {
             const verified = new Set(result.verified);
             const pending = new Set(result.pending);
             for (const id of ids) {

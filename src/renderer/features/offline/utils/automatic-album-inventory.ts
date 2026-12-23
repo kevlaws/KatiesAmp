@@ -32,6 +32,7 @@ type InventoryClient = Pick<
 >;
 
 type LoadAutomaticAlbumInventoryArgs = {
+    background?: boolean;
     client: InventoryClient;
     serverId: string;
     signal?: AbortSignal;
@@ -69,6 +70,7 @@ const chunk = <T>(items: T[], size: number) => {
 };
 
 export const loadAutomaticAlbumInventory = async ({
+    background = false,
     client,
     serverId,
     signal,
@@ -86,6 +88,7 @@ export const loadAutomaticAlbumInventory = async ({
         let startIndex = 0;
 
         while (true) {
+            signal?.throwIfAborted();
             const query: AlbumListQuery = {
                 limit: ALBUM_PAGE_SIZE,
                 musicFolderId: musicFolder.id,
@@ -146,6 +149,7 @@ export const loadAutomaticAlbumInventory = async ({
 
     const seenTrackKeys = new Set<string>();
     for (const albumBatch of chunk(inventoryItems, TRACK_ALBUM_BATCH_SIZE)) {
+        signal?.throwIfAborted();
         const albumIds = albumBatch.map(({ album }) => album.id);
         const albumIdSet = new Set(albumIds);
         const query: SongListQuery = {
@@ -189,6 +193,7 @@ export const loadAutomaticAlbumInventory = async ({
     let nextFallbackIndex = 0;
     const loadNextFallback = async () => {
         while (nextFallbackIndex < fallbackItems.length) {
+            signal?.throwIfAborted();
             const inventoryItem = fallbackItems[nextFallbackIndex];
             nextFallbackIndex += 1;
             const response = await client.getSongList({
@@ -218,7 +223,7 @@ export const loadAutomaticAlbumInventory = async ({
     };
     await Promise.all(
         Array.from(
-            { length: Math.min(TRACK_FALLBACK_CONCURRENCY, fallbackItems.length) },
+            { length: Math.min(background ? 1 : TRACK_FALLBACK_CONCURRENCY, fallbackItems.length) },
             loadNextFallback,
         ),
     );

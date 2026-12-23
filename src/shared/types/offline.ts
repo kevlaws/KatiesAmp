@@ -14,6 +14,19 @@ export type AutomaticScan = {
     verification?: { revision: string; scope: FadeScope };
 };
 
+export type DownloadCheckTrack = Pick<
+    Song,
+    | '_serverId'
+    | 'bitRate'
+    | 'codec'
+    | 'container'
+    | 'duration'
+    | 'id'
+    | 'sampleRate'
+    | 'size'
+    | 'updatedAt'
+>;
+
 export type OfflineAlbum = {
     automatic?: boolean;
     id: string;
