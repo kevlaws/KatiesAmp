@@ -91,6 +91,7 @@ export async function pollVenueMonitor(
               current,
               deviceId,
               downloadHealth: input.downloadHealth,
+              downloadIssues: input.downloadIssues,
               receipt,
               userId,
           });
@@ -136,7 +137,12 @@ export async function pollVenueMonitor(
                     controlCommand.volume > 100)))
     )
         throw new Error('Invalid venue player control');
-    return { command, controlCommand, enabled: true };
+    return {
+        command,
+        controlCommand,
+        downloadIssueRequest: reply.downloadIssueRequest,
+        enabled: true,
+    };
 }
 
 function parsePairing(text: string, input: VenueIdentity): Pairing | undefined {
@@ -167,8 +173,23 @@ function parsePairing(text: string, input: VenueIdentity): Pairing | undefined {
 }
 
 function post(pairing: Pairing, endpoint: string, body: VenueIdentity | VenuePoll) {
+    let payload = JSON.stringify(body);
+    // Preserve playback receipts if unusually long queue labels fill the 16 KiB request.
+    if (
+        'downloadIssues' in body &&
+        body.downloadIssues?.tracks &&
+        Buffer.byteLength(payload) > 16384
+    ) {
+        const { checkedAt, offset, tracks } = body.downloadIssues;
+        payload = JSON.stringify({
+            ...body,
+            downloadIssues: { checkedAt, offset, tracks: tracks.slice(0, 1) },
+        });
+        if (Buffer.byteLength(payload) > 16384)
+            payload = JSON.stringify({ ...body, downloadIssues: undefined });
+    }
     return fetch(new URL(endpoint, pairing.origin), {
-        body: JSON.stringify(body),
+        body: payload,
         headers: {
             Authorization: 'Bearer ' + pairing.token,
             'Content-Type': 'application/json',

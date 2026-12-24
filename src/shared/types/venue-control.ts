@@ -1,3 +1,5 @@
+import type { VerificationReason } from './offline';
+
 export interface DownloadHealth {
     checkedAt: number;
     current: number;
@@ -7,6 +9,13 @@ export interface DownloadHealth {
     state: 'checking' | 'complete' | 'deferred' | 'disabled' | 'failed' | 'retrying' | 'waiting';
     total: number;
     unverified: number;
+}
+
+export interface DownloadIssue {
+    album: string;
+    artist: string;
+    reason: 'previous-check' | VerificationReason;
+    title: string;
 }
 
 export type PairingResult = 'cancelled' | 'invalid' | 'paired' | 'rejected' | 'unavailable';
@@ -59,11 +68,13 @@ export interface VenuePoll {
     current: VenuePlayback;
     deviceId: string;
     downloadHealth?: DownloadHealth;
+    downloadIssues?: { checkedAt: number; offset?: number; tracks?: DownloadIssue[] };
     receipt?: { id: string; status: 'failed' | 'playing' | 'queued' | 'unconfirmed' };
     userId: string;
 }
 export interface VenueReply {
     command: null | VenueCommand;
     controlCommand?: null | VenueControlCommand;
+    downloadIssueRequest?: { checkedAt: number; offset: number };
     enabled: boolean;
 }

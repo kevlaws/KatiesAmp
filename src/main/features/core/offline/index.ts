@@ -1335,11 +1335,19 @@ ipcMain.handle(
         const check: AlbumCheck = { expected: new Map(), scan, verified: new Map() };
         assertWindow(check);
         const { verification } = scan;
-        if (verification && verification.scope.serverId === album.serverId) {
-            for (const { song } of tracks) {
-                const hash = expectedAudioHash(verification.scope, verification.revision, song);
-                if (hash) check.expected.set(song.id, hash);
+        const reasons: NonNullable<AutomaticAlbumResult['reasons']> = [];
+        for (const { song } of tracks) {
+            if (!verification || verification.scope.serverId !== album.serverId) {
+                reasons.push({ id: song.id, reason: 'catalogue-unavailable' });
+                continue;
             }
+            const hash = expectedAudioHash(
+                verification.scope,
+                verification.revision,
+                song,
+                (reason) => reasons.push({ id: song.id, reason }),
+            );
+            if (hash) check.expected.set(song.id, hash);
         }
         if (!tracks.length || tracks.some(({ song }) => song._serverId !== album.serverId))
             throw new Error('Incomplete automatic album inventory');
@@ -1355,6 +1363,7 @@ ipcMain.handle(
             return {
                 failed: false,
                 pending: [],
+                reasons,
                 removedSongIds: result.removedSongIds,
                 verified: [...check.expected.keys()],
             };

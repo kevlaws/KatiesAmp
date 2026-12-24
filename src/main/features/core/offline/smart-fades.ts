@@ -1,3 +1,4 @@
+import type { VerificationReason } from '/@/shared/types/offline';
 import type {
     CompanionEdges,
     FadeRecording,
@@ -339,24 +340,29 @@ export function expectedAudioHash(
     scope: FadeScope,
     revision: string,
     song: { _serverId: string; duration: null | number; id: string; size: null | number },
+    unavailable?: (reason: VerificationReason) => void,
 ) {
     if (
         song._serverId !== scope.serverId ||
         !libraryCache ||
         libraryCache.key !== scopeKey(scope) ||
         libraryCache.status.revision !== revision
-    )
+    ) {
+        unavailable?.('catalogue-unavailable');
         return;
+    }
     const item = libraryCache.files.get(song.id.replaceAll('-', '').toLowerCase());
-    if (!item) return;
-    const audio = libraryCache.byHash[item.hash];
-    if (
-        !audio ||
-        (song.size && audio.size !== song.size) ||
-        (song.duration && Math.abs(audio.duration - song.duration / 1000) >= 1)
-    )
+    if (!item) {
+        unavailable?.('track-not-indexed');
         return;
-    return item.hash;
+    }
+    const audio = libraryCache.byHash[item.hash];
+    if (!audio) unavailable?.('analysis-missing');
+    else if (song.size && audio.size !== song.size) unavailable?.('size-mismatch');
+    else if (song.duration && Math.abs(audio.duration - song.duration / 1000) >= 1)
+        unavailable?.('duration-mismatch');
+    else return item.hash;
+    return undefined;
 }
 
 // Serialise the initial disk read, account switches and writes. No login credentials on disk.
