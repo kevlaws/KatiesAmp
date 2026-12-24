@@ -3,13 +3,17 @@ import type {
     VenueControlCommand,
     VenuePlayback,
     VenuePoll,
+    VenueReply,
 } from '/@/shared/types/venue-control';
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
 
 import { api } from '/@/renderer/api';
-import { getDownloadHealth } from '/@/renderer/features/offline/utils/download-health';
+import {
+    getDownloadHealth,
+    getDownloadIssues,
+} from '/@/renderer/features/offline/utils/download-health';
 import { switchVenuePlaylist } from '/@/renderer/features/player/audio-player/utils/venue-switch-fade';
 import { useAuthStore } from '/@/renderer/store/auth.store';
 import {
@@ -48,6 +52,7 @@ export function useVenuePlaylistControl(
         let timer: ReturnType<typeof setTimeout>;
         let receipt: VenuePoll['receipt'];
         let controlReceipt: VenuePoll['controlReceipt'];
+        let issueRequest: VenueReply['downloadIssueRequest'];
         const consumed =
             monitor.fullControls &&
             usePlayerStoreBase.subscribe(
@@ -245,11 +250,13 @@ export function useVenuePlaylistControl(
                     current: snapshot(),
                     deviceId,
                     downloadHealth: getDownloadHealth(serverId!, userId!),
+                    downloadIssues: getDownloadIssues(serverId!, userId!, issueRequest),
                     receipt,
                     userId: userId!,
                 });
                 report(response.enabled ? 'connected' : 'disconnected');
                 if (!response.enabled || !active()) return;
+                issueRequest = response.downloadIssueRequest;
                 receipt = undefined;
                 controlReceipt = undefined;
                 if (response.command) {

@@ -32,19 +32,26 @@ async function withPairedPlayer({ electronApp, mockJellyfin, page }, run) {
     setHash(original);
     let report;
     let connection;
+    let issues;
     const monitor = createServer(async (req, res) => {
+        let downloadIssueRequest;
         let body = '';
         for await (const part of req) body += part;
         if (req.url === '/api/playlist-player/switches') {
-            const incoming = JSON.parse(body).downloadHealth;
+            const { downloadHealth: incoming, downloadIssues } = JSON.parse(body);
             // Match Venue Monitor's rule for completed reports, including on restart.
             if (incoming && !(incoming.state === 'complete' && incoming.pending !== 0)) {
                 report = incoming;
+                if (downloadIssues?.checkedAt === incoming.checkedAt) {
+                    if (downloadIssues.tracks) issues = downloadIssues;
+                    else if (issues?.checkedAt !== incoming.checkedAt)
+                        downloadIssueRequest = { checkedAt: incoming.checkedAt, offset: 0 };
+                }
             }
             await connection;
         }
         res.setHeader('Content-Type', 'application/json');
-        res.end('{"command":null}');
+        res.end(JSON.stringify({ command: null, downloadIssueRequest }));
     });
     await new Promise((done) => monitor.listen(0, '127.0.0.1', done));
     try {
@@ -116,6 +123,7 @@ async function withPairedPlayer({ electronApp, mockJellyfin, page }, run) {
                 return resolve;
             },
             id,
+            issues: () => issues,
             onDisk,
             original,
             profile,
@@ -147,6 +155,7 @@ test('@full a paired startup checks saved tracks without downloading or interrup
             configure,
             downloads,
             holdConnection,
+            issues,
             onDisk,
             original,
             profile,
@@ -204,6 +213,15 @@ test('@full a paired startup checks saved tracks without downloading or interrup
                     total: 6,
                     unverified: 4,
                 });
+            await expect.poll(() => issues()?.checkedAt).toBe(report().checkedAt);
+            expect(issues().tracks).toEqual(
+                [3, 4, 5, 6].map((index) => ({
+                    album: 'Automation Album',
+                    artist: 'Automation Artist',
+                    reason: 'track-not-indexed',
+                    title: 'Automation Track ' + index,
+                })),
+            );
             const after = await playing();
             expect(after.src).toBe(initial.src);
             expect(after.time).toBeGreaterThan(initial.time);

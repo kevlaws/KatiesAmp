@@ -81,8 +81,8 @@ export const useAutomaticAlbumDownloads = ({
                     signal,
                 });
                 if (signal.aborted) return;
-                for (const { tracks } of inventory.items)
-                    for (const song of tracks) report.expect(song.id);
+                for (const { album, tracks } of inventory.items)
+                    for (const song of tracks) report.expect(song.id, song, album.name);
                 report.publish('checking');
                 const library = await confirmAutomaticLibrary(serverId, userId);
                 if (signal.aborted) return;
@@ -265,6 +265,7 @@ async function checkSavedTracks(serverId: string, userId: string, signal: AbortS
             if (!item.tracks.length || item.tracks.length < (item.album.songCount ?? 0))
                 throw new Error('Incomplete album inventory');
             for (const song of item.tracks) {
+                report.expect(song.id, song, item.album.name);
                 tracks.set(song.id, {
                     _serverId: song._serverId,
                     bitRate: song.bitRate,
@@ -285,7 +286,6 @@ async function checkSavedTracks(serverId: string, userId: string, signal: AbortS
             library?.cached ? undefined : library,
         );
         if (signal.aborted) return;
-        for (const id of tracks.keys()) report.expect(id);
         report.record([...tracks.keys()], result);
         report.finish('startup', window.localStorage);
     } catch (error) {

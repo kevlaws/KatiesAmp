@@ -4,6 +4,7 @@ import type { FadeScope } from '/@/shared/types/smart-fades';
 export type AutomaticAlbumResult = {
     failed: boolean;
     pending: string[];
+    reasons?: { id: string; reason: VerificationReason }[];
     removedSongIds: string[];
     verified: string[];
 };
@@ -141,3 +142,10 @@ export type OfflineStorageInfo = {
     defaultDirectory: string;
     directory: string;
 };
+
+export type VerificationReason =
+    | 'analysis-missing'
+    | 'catalogue-unavailable'
+    | 'duration-mismatch'
+    | 'size-mismatch'
+    | 'track-not-indexed';
