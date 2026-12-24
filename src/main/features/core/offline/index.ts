@@ -81,6 +81,16 @@ let downloadTaskUpdate = Promise.resolve();
 const downloadWaiters: Array<() => void> = [];
 let tasksLoaded: null | Promise<void> = null;
 let manifestUpdate = Promise.resolve();
+let pendingWrites = 0;
+function trackWrite<T>(operation: Promise<T>): Promise<T> {
+    pendingWrites++;
+    return operation.finally(() => {
+        pendingWrites--;
+    });
+}
+
+export const offlineBusy = () =>
+    Boolean(activeScan || activeJobs.size || activeDownloadCount || pendingWrites);
 
 const renameWithRetry = async (source: string, destination: string) => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -153,7 +163,7 @@ const persistDownloadTasks = () => {
     const handledOperation = operation.catch((error) => {
         log.warn('Failed to persist offline download history', error);
     });
-    downloadTaskUpdate = handledOperation;
+    downloadTaskUpdate = trackWrite(handledOperation);
     return handledOperation;
 };
 
@@ -600,7 +610,7 @@ const migrateStorage = async (directory: null | string): Promise<OfflineStorageI
 };
 
 const setStorageDirectory = (directory: null | string): Promise<OfflineStorageInfo> => {
-    const operation = manifestUpdate.then(() => migrateStorage(directory));
+    const operation = trackWrite(manifestUpdate.then(() => migrateStorage(directory)));
     manifestUpdate = operation.then(
         () => undefined,
         () => undefined,
@@ -609,12 +619,14 @@ const setStorageDirectory = (directory: null | string): Promise<OfflineStorageIn
 };
 
 const updateManifest = <T>(update: (manifest: OfflineManifest) => Promise<T> | T): Promise<T> => {
-    const operation = manifestUpdate.then(async () => {
-        const manifest = await readManifest();
-        const result = await update(manifest);
-        await writeManifest(manifest);
-        return result;
-    });
+    const operation = trackWrite(
+        manifestUpdate.then(async () => {
+            const manifest = await readManifest();
+            const result = await update(manifest);
+            await writeManifest(manifest);
+            return result;
+        }),
+    );
     manifestUpdate = operation.then(
         () => undefined,
         () => undefined,

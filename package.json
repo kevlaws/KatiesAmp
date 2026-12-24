@@ -9,9 +9,9 @@
         "react",
         "electron"
     ],
-    "homepage": "https://github.com/kevlaws/feishin",
+    "homepage": "https://github.com/kevlaws/KatiesAmp",
     "bugs": {
-        "url": "https://github.com/kevlaws/feishin/issues"
+        "url": "https://github.com/kevlaws/KatiesAmp/issues"
     },
     "license": "GPL-3.0",
     "author": {

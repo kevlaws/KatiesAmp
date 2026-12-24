@@ -289,27 +289,27 @@ export default class MenuBuilder {
             submenu: [
                 {
                     click() {
-                        shell.openExternal('https://github.com/kevlaws/feishin');
+                        shell.openExternal('https://github.com/kevlaws/KatiesAmp');
                     },
                     label: 'Learn More',
                 },
                 {
                     click() {
                         shell.openExternal(
-                            'https://github.com/kevlaws/feishin?tab=readme-ov-file#getting-started',
+                            'https://github.com/kevlaws/KatiesAmp?tab=readme-ov-file#getting-started',
                         );
                     },
                     label: 'Documentation',
                 },
                 {
                     click() {
-                        shell.openExternal('https://github.com/kevlaws/feishin/discussions');
+                        shell.openExternal('https://github.com/kevlaws/KatiesAmp/discussions');
                     },
                     label: 'Community Discussions',
                 },
                 {
                     click() {
-                        shell.openExternal('https://github.com/kevlaws/feishin/issues');
+                        shell.openExternal('https://github.com/kevlaws/KatiesAmp/issues');
                     },
                     label: 'Search Issues',
                 },
@@ -406,27 +406,27 @@ export default class MenuBuilder {
                 submenu: [
                     {
                         click() {
-                            shell.openExternal('https://github.com/kevlaws/feishin');
+                            shell.openExternal('https://github.com/kevlaws/KatiesAmp');
                         },
                         label: 'Learn More',
                     },
                     {
                         click() {
                             shell.openExternal(
-                                'https://github.com/kevlaws/feishin?tab=readme-ov-file#getting-started',
+                                'https://github.com/kevlaws/KatiesAmp?tab=readme-ov-file#getting-started',
                             );
                         },
                         label: 'Documentation',
                     },
                     {
                         click() {
-                            shell.openExternal('https://github.com/kevlaws/feishin/discussions');
+                            shell.openExternal('https://github.com/kevlaws/KatiesAmp/discussions');
                         },
                         label: 'Community Discussions',
                     },
                     {
                         click() {
-                            shell.openExternal('https://github.com/kevlaws/feishin/issues');
+                            shell.openExternal('https://github.com/kevlaws/KatiesAmp/issues');
                         },
                         label: 'Search Issues',
                     },

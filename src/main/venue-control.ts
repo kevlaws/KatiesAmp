@@ -1,4 +1,5 @@
 import { app, type BrowserWindow, dialog, safeStorage } from 'electron';
+import { existsSync } from 'node:fs';
 import { readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -8,6 +9,7 @@ import type {
     VenuePoll,
     VenueReply,
 } from '../shared/types/venue-control';
+import type { MorningUpdates, SoftwareReport } from './morning-updates';
 
 interface Pairing {
     deviceId: string;
@@ -19,6 +21,9 @@ interface Pairing {
 let savedPairing: Pairing | undefined;
 let importing = false;
 const encryptedFile = () => path.join(app.getPath('userData'), 'venue-monitor.bin');
+export const hasPlayerPairing = () =>
+    existsSync(encryptedFile()) ||
+    existsSync(path.join(app.getPath('userData'), 'venue-monitor.json'));
 
 export async function importVenuePairing(
     window: BrowserWindow,
@@ -73,6 +78,7 @@ export async function importVenuePairing(
 export async function pollVenueMonitor(
     input: VenuePoll,
     fullControls: boolean,
+    updates?: MorningUpdates,
 ): Promise<VenueReply> {
     let pairing: Pairing | undefined;
     try {
@@ -84,6 +90,8 @@ export async function pollVenueMonitor(
     if (!pairing || pairing.userId !== userId || pairing.deviceId !== deviceId)
         return { command: null, enabled: false };
     savedPairing ??= pairing;
+    const software = updates?.report();
+    const requested = performance.now();
     // A server predating playlist-only access must not deliver commands to a stable player.
     const response = fullControls
         ? await post(pairing, '/api/playlist-player', input)
@@ -93,6 +101,7 @@ export async function pollVenueMonitor(
               downloadHealth: input.downloadHealth,
               downloadIssues: input.downloadIssues,
               receipt,
+              software,
               userId,
           });
     if (savedPairing !== pairing) return { command: null, enabled: false };
@@ -137,6 +146,14 @@ export async function pollVenueMonitor(
                     controlCommand.volume > 100)))
     )
         throw new Error('Invalid venue player control');
+    if (software && updates && performance.now() - requested < 5000 && savedPairing === pairing) {
+        updates.receive(
+            deviceId,
+            reply.updatePlan,
+            software,
+            !!command || (current.playback !== 'stopped' && current.playback !== 'paused'),
+        );
+    }
     return {
         command,
         controlCommand,
@@ -172,7 +189,11 @@ function parsePairing(text: string, input: VenueIdentity): Pairing | undefined {
     };
 }
 
-function post(pairing: Pairing, endpoint: string, body: VenueIdentity | VenuePoll) {
+function post(
+    pairing: Pairing,
+    endpoint: string,
+    body: VenueIdentity | (VenuePoll & { software?: SoftwareReport }),
+) {
     let payload = JSON.stringify(body);
     // Preserve playback receipts if unusually long queue labels fill the 16 KiB request.
     if (

@@ -109,7 +109,14 @@ const download = (url: string) => {
 
 export type AppUpdateState = {
     error?: string;
-    status: 'available' | 'checking' | 'downloaded' | 'error' | 'idle' | 'not-available';
+    status:
+        | 'available'
+        | 'checking'
+        | 'downloaded'
+        | 'error'
+        | 'idle'
+        | 'not-available'
+        | 'scheduled';
     version?: string;
 };
 
