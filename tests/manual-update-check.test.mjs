@@ -5,6 +5,12 @@ import { getManualUpdateCheckFeedback } from '../src/renderer/features/settings/
 
 const cases = [
     {
+        defaultMessage: 'An automatic update is scheduled for the morning.',
+        status: 'scheduled',
+        translationKey: 'setting.manualUpdateCheck_scheduled',
+        type: 'info',
+    },
+    {
         defaultMessage: 'Version {{version}} is ready to install.',
         status: 'downloaded',
         translationKey: 'setting.manualUpdateCheck_ready',

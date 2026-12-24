@@ -5,7 +5,14 @@ export type ManualUpdateCheckFeedback = {
 };
 
 export type ManualUpdateCheckResult = {
-    status: 'available' | 'checking' | 'downloaded' | 'error' | 'idle' | 'not-available';
+    status:
+        | 'available'
+        | 'checking'
+        | 'downloaded'
+        | 'error'
+        | 'idle'
+        | 'not-available'
+        | 'scheduled';
     version?: string;
 };
 
@@ -36,6 +43,12 @@ export const getManualUpdateCheckFeedback = (
                 defaultMessage: 'Unable to check for updates.',
                 translationKey: 'setting.manualUpdateCheck_error',
                 type: 'error',
+            };
+        case 'scheduled':
+            return {
+                defaultMessage: 'An automatic update is scheduled for the morning.',
+                translationKey: 'setting.manualUpdateCheck_scheduled',
+                type: 'info',
             };
         default:
             return {

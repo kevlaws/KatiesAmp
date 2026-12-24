@@ -26,7 +26,7 @@ import path, { join } from 'path';
 import { Readable } from 'stream';
 
 import packageJson from '../../package.json';
-import { resolveOfflineSource } from './features/core/offline';
+import { offlineBusy, resolveOfflineSource } from './features/core/offline';
 import { disableMediaKeys, enableMediaKeys } from './features/core/player/media-keys';
 import { shutdownServer } from './features/core/remote';
 import { store } from './features/core/settings';
@@ -34,8 +34,10 @@ import { canHandleVisualizerDisplayMedia } from './features/core/visualizer';
 import log, { autoUpdaterLogInterface } from './logger';
 import MenuBuilder, { MenuPlaybackState } from './menu';
 import './features';
+import { createMorningUpdates } from './morning-updates';
 import { hotkeyToElectronAccelerator } from './utils';
-import { importVenuePairing, pollVenueMonitor } from './venue-control';
+import { hasPlayerPairing, importVenuePairing, pollVenueMonitor } from './venue-control';
+import { perUserInstall, prepareWindowsUpdate } from './windows-update';
 
 import { disableAutoUpdates, isLinux, isMacOS, isWindows } from '/@/main/env';
 import {
@@ -47,7 +49,14 @@ import { PlayerRepeat, PlayerStatus, PlayerType, TitleTheme } from '/@/shared/ty
 
 type AppUpdateState = {
     error?: string;
-    status: 'available' | 'checking' | 'downloaded' | 'error' | 'idle' | 'not-available';
+    status:
+        | 'available'
+        | 'checking'
+        | 'downloaded'
+        | 'error'
+        | 'idle'
+        | 'not-available'
+        | 'scheduled';
     version?: string;
 };
 
@@ -142,7 +151,7 @@ function configureAndGetUpdater(): UpdaterInstance {
     log.info('Effective update channel:', effectiveChannel);
 
     autoUpdater.logger = autoUpdaterLogInterface;
-    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.autoInstallOnAppQuit = !managedWindowsPlayer();
     autoUpdater.autoRunAppAfterInstall = true;
 
     if (effectiveChannel === 'beta') {
@@ -198,7 +207,37 @@ if (isLinux() && !process.argv.some((a) => a.startsWith('--password-store='))) {
 
 let mainWindow: BrowserWindow | null = null;
 
-// Only beta builds support anything beyond playlist switching.
+const managedWindowsPlayer = () => isWindows() && !venueControlEnabled && hasPlayerPairing();
+const morningUpdates = createMorningUpdates({
+    attempted: (id) => store.get('last_scheduled_update') === id,
+    block: () => {
+        if (disableAutoUpdates() || store.get('disable_auto_updates') === true) return 'disabled';
+        if (store.get('release_channel') === 'beta') return 'channel';
+        if (!perUserInstall(process.execPath, process.env.LOCALAPPDATA)) return 'permissions';
+        return undefined;
+    },
+    busy: () => {
+        if (
+            !mainWindow ||
+            mainWindow.isDestroyed() ||
+            mainWindow.webContents.isCurrentlyAudible() ||
+            currentPlaybackStatus === PlayerStatus.PLAYING
+        )
+            return 'playback';
+        if (
+            offlineBusy() ||
+            forceQuit ||
+            ['available', 'checking', 'downloaded'].includes(appUpdateState.status)
+        )
+            return 'downloads';
+        return undefined;
+    },
+    markAttempt: (id) => store.set('last_scheduled_update', id),
+    now: () => new Date(),
+    prepare: prepareWindowsUpdate,
+    version: app.getVersion(),
+});
+// Only beta builds support remote player controls beyond playlist switching.
 const venueControlEnabled = /^\d+\.\d+\.\d+-beta\.\d+$/.test(app.getVersion());
 ipcMain.on('venue-control-available', (event) => {
     event.returnValue = venueControlEnabled;
@@ -215,11 +254,17 @@ function venueWindow(event: Electron.IpcMainInvokeEvent) {
 }
 ipcMain.handle('venue-control-poll', (event, input) => {
     venueWindow(event);
-    return pollVenueMonitor(input, venueControlEnabled);
+    const managed = isWindows() && app.isPackaged && !venueControlEnabled;
+    return pollVenueMonitor(input, venueControlEnabled, managed ? morningUpdates : undefined);
 });
-ipcMain.handle('venue-import-pairing', (event, identity) =>
-    importVenuePairing(venueWindow(event), identity),
-);
+ipcMain.handle('venue-import-pairing', async (event, identity) => {
+    const result = await importVenuePairing(venueWindow(event), identity);
+    if (result === 'paired' && managedWindowsPlayer()) {
+        autoUpdater.autoInstallOnAppQuit = false;
+        morningUpdates.clear();
+    }
+    return result;
+});
 
 let tray: null | Tray = null;
 let exitFromTray = false;
@@ -583,6 +628,7 @@ async function createWindow(first = true): Promise<void> {
     });
 
     ipcMain.handle('app-check-for-updates', async () => {
+        if (morningUpdates.report().id) return { status: 'scheduled' } satisfies AppUpdateState;
         const initialState = getAppUpdateState();
         if (initialState.status === 'checking' || initialState.status === 'downloaded') {
             return initialState;
@@ -800,7 +846,11 @@ async function createWindow(first = true): Promise<void> {
             });
     });
 
-    if (!disableAutoUpdates() && store.get('disable_auto_updates') !== true) {
+    if (
+        !managedWindowsPlayer() &&
+        !disableAutoUpdates() &&
+        store.get('disable_auto_updates') !== true
+    ) {
         new AppUpdater();
     }
 

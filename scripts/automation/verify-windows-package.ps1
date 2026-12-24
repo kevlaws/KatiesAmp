@@ -9,6 +9,13 @@ Set-StrictMode -Version Latest
 $distributionDirectory = Join-Path $PWD 'dist'
 $applicationPath = Join-Path $distributionDirectory 'win-unpacked\KatiesAmp.exe'
 $manifestPath = Join-Path $distributionDirectory $ManifestName
+$packagedFeed = Get-Content -LiteralPath (Join-Path $distributionDirectory 'win-unpacked\resources\app-update.yml') -Raw
+$channel = [IO.Path]::GetFileNameWithoutExtension($ManifestName)
+foreach ($setting in @("provider: github","owner: kevlaws","repo: KatiesAmp","channel: $channel")) {
+    if (($packagedFeed -split '\r?\n') -cnotcontains $setting) {
+        throw "Unexpected packaged update feed. Expected $setting"
+    }
+}
 
 if (-not (Test-Path -LiteralPath $applicationPath)) {
     throw "Packaged application not found at $applicationPath"
