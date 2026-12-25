@@ -220,16 +220,16 @@ const morningUpdates = createMorningUpdates({
         if (
             !mainWindow ||
             mainWindow.isDestroyed() ||
-            mainWindow.webContents.isCurrentlyAudible() ||
-            currentPlaybackStatus === PlayerStatus.PLAYING
-        )
-            return 'playback';
-        if (
             offlineBusy() ||
             forceQuit ||
             ['available', 'checking', 'downloaded'].includes(appUpdateState.status)
         )
             return 'downloads';
+        if (
+            mainWindow.webContents.isCurrentlyAudible() ||
+            currentPlaybackStatus === PlayerStatus.PLAYING
+        )
+            return 'playback';
         return undefined;
     },
     markAttempt: (id) => store.set('last_scheduled_update', id),

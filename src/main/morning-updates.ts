@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 
-export type SoftwareReport = { id?: string; reason?: string; status: Phase; version: string };
+export type SoftwareReport = {
+    id?: string;
+    reason?: string;
+    status: Phase;
+    timing: 2;
+    version: string;
+};
 type Block = 'channel' | 'disabled' | 'permissions';
 type Busy = 'downloads' | 'playback';
 type Environment = {
@@ -23,7 +29,15 @@ type Phase =
     | 'ready'
     | 'scheduled'
     | 'unsupported';
-type Plan = { date: string; id: string; sha256: string; version: string };
+type Plan = {
+    at?: number;
+    date: string;
+    expiresAt?: number;
+    id: string;
+    mode?: 'now' | 'scheduled';
+    sha256: string;
+    version: string;
+};
 
 const stable = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 export type MorningUpdates = ReturnType<typeof createMorningUpdates>;
@@ -49,15 +63,36 @@ export function createMorningUpdates(env: Environment) {
     const report = (): SoftwareReport => {
         const blocked = env.block();
         const status = blocked ? (blocked === 'disabled' ? 'disabled' : 'unsupported') : phase;
-        return { id: current?.plan.id, reason: blocked ?? reason, status, version: env.version };
+        return {
+            id: current?.plan.id,
+            reason: blocked ?? reason,
+            status,
+            timing: 2,
+            version: env.version,
+        };
     };
-    function receive(device: string, raw: unknown, sent: SoftwareReport, playbackBusy: boolean) {
+    function receive(
+        device: string,
+        raw: unknown,
+        sent: SoftwareReport,
+        playbackBusy: boolean,
+        commandBusy = false,
+    ) {
         if (attempted) return;
         if (!valid(raw, env.version) || env.block()) {
             clear();
             return;
         }
-        const key = JSON.stringify([device, raw.id, raw.version, raw.date, raw.sha256]);
+        const key = JSON.stringify([
+            device,
+            raw.id,
+            raw.version,
+            raw.date,
+            raw.sha256,
+            raw.mode,
+            raw.at,
+            raw.expiresAt,
+        ]);
         if (current?.key !== key) {
             clear();
             current = { cancel: new AbortController(), key, plan: raw };
@@ -69,7 +104,19 @@ export function createMorningUpdates(env: Environment) {
             set('failed', 'unconfirmed');
             return;
         }
-        const window = updateWindow(env.now(), device, raw.date);
+        const timestamp = env.now().getTime();
+        if (raw.mode && timestamp >= raw.expiresAt!) {
+            task.cancel.abort();
+            set('failed', 'window');
+            return;
+        }
+        const window = raw.mode
+            ? timestamp < raw.at! - 1800000
+                ? 'closed'
+                : timestamp < raw.at!
+                  ? 'prepare'
+                  : 'install'
+            : updateWindow(env.now(), device, raw.date);
         if (window === 'closed') {
             if (phase === 'downloading') clear();
             else set('scheduled');
@@ -103,7 +150,13 @@ export function createMorningUpdates(env: Environment) {
             set('ready');
             return;
         }
-        const blocked = playbackBusy ? 'playback' : env.busy();
+        const busy = env.busy();
+        const blocked =
+            commandBusy || busy === 'downloads'
+                ? 'downloads'
+                : raw.mode !== 'now' && (playbackBusy || busy === 'playback')
+                  ? 'playback'
+                  : undefined;
         if (blocked) {
             set('busy', blocked);
             return;
@@ -152,6 +205,12 @@ function valid(raw: unknown, installed: string): raw is Plan {
         stable.test(installed) &&
         p.version.localeCompare(installed, 'en', { numeric: true }) > 0 &&
         typeof p.date === 'string' &&
+        (p.mode === undefined
+            ? p.at === undefined && p.expiresAt === undefined
+            : ['now', 'scheduled'].includes(p.mode) &&
+              Number.isSafeInteger(p.at) &&
+              Number.isSafeInteger(p.expiresAt) &&
+              p.expiresAt! - p.at! === 900000) &&
         /^\d{4}-\d{2}-\d{2}$/.test(p.date) &&
         Number.isFinite(Date.parse(p.date)) &&
         new Date(p.date).toISOString().startsWith(p.date)
