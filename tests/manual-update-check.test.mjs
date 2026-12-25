@@ -5,7 +5,7 @@ import { getManualUpdateCheckFeedback } from '../src/renderer/features/settings/
 
 const cases = [
     {
-        defaultMessage: 'An automatic update is scheduled for the morning.',
+        defaultMessage: 'An automatic update is scheduled. Leave KatiesAmp open.',
         status: 'scheduled',
         translationKey: 'setting.manualUpdateCheck_scheduled',
         type: 'info',

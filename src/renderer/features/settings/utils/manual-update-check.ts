@@ -46,7 +46,7 @@ export const getManualUpdateCheckFeedback = (
             };
         case 'scheduled':
             return {
-                defaultMessage: 'An automatic update is scheduled for the morning.',
+                defaultMessage: 'An automatic update is scheduled. Leave KatiesAmp open.',
                 translationKey: 'setting.manualUpdateCheck_scheduled',
                 type: 'info',
             };
