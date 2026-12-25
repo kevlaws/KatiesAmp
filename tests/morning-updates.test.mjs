@@ -183,7 +183,7 @@ test('both feeds use the player repository and stable releases never opt into be
 test('custom scheduled times prepare early, install only after the chosen instant and require fresh acknowledgement', async () => {
     const { instance, testState: s, tick } = make();
     const at = new Date(2026, 11, 24, 15, 45).getTime();
-    const custom = { ...plan, mode: 'scheduled', at, expiresAt: at + 900000 };
+    const custom = { ...plan, at, expiresAt: at + 900000, mode: 'scheduled' };
     assert.equal(instance.report().timing, 2);
     s.now = new Date(at - 1800001);
     tick(custom);
@@ -215,7 +215,7 @@ test('confirmed immediate plans can restart during music but never during writes
     const { instance, testState: s, tick } = make();
     s.now = today(15, 0);
     const at = s.now.getTime();
-    const immediate = { ...plan, mode: 'now', at, expiresAt: at + 900000 };
+    const immediate = { ...plan, at, expiresAt: at + 900000, mode: 'now' };
     tick(immediate, true);
     await flush();
     s.busy = 'downloads';
@@ -238,7 +238,7 @@ test('expired or revoked immediate plans cannot install later, including after s
     for (const revoke of [false, true]) {
         const { instance, testState: s, tick } = make();
         const at = s.now.getTime(),
-            immediate = { ...plan, mode: 'now', at, expiresAt: at + 900000 };
+            immediate = { ...plan, at, expiresAt: at + 900000, mode: 'now' };
         tick(immediate);
         await flush();
         if (revoke) tick(null);
@@ -257,11 +257,11 @@ test('extended schedules reject unknown modes or incomplete/unbounded windows', 
     const { testState: s, tick } = make();
     const at = s.now.getTime();
     for (const extra of [
-        { mode: 'later', at, expiresAt: at + 900000 },
-        { mode: 'now', at },
-        { mode: 'now', at, expiresAt: at + 900001 },
+        { at, expiresAt: at + 900000, mode: 'later' },
+        { at, mode: 'now' },
+        { at, expiresAt: at + 900001, mode: 'now' },
         { at, expiresAt: at + 900000 },
-        { mode: 'scheduled', at: 'bad', expiresAt: at + 900000 },
+        { at: 'bad', expiresAt: at + 900000, mode: 'scheduled' },
     ])
         tick({ ...plan, ...extra });
     assert.equal(s.downloads, 0);
