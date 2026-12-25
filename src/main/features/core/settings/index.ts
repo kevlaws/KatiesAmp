@@ -158,7 +158,7 @@ const setAdminPassword = (password: string) => {
     } satisfies AdminPasswordRecord);
 };
 
-const verifyAdminPassword = (password: unknown) => {
+export const verifyAdminPassword = (password: unknown) => {
     if (!isValidAdminPassword(password)) return false;
 
     const record = store.get(ADMIN_PASSWORD_KEY) as AdminPasswordRecord | undefined;
@@ -180,7 +180,7 @@ ipcMain.handle('admin-password-is-set', () => {
 });
 
 ipcMain.handle('admin-password-set', (_event, password: unknown) => {
-    if (!isValidAdminPassword(password)) return false;
+    if (store.has(ADMIN_PASSWORD_KEY) || !isValidAdminPassword(password)) return false;
 
     setAdminPassword(password);
     return true;
@@ -202,11 +202,16 @@ ipcMain.handle(
     },
 );
 
+// Only the password handlers may read or replace the administrator record.
+const isAdminSetting = (property: string) => String(property).split('.')[0] === ADMIN_PASSWORD_KEY;
+
 ipcMain.handle('settings-get', (_event, data: { property: string }) => {
+    if (isAdminSetting(data.property)) return undefined;
     return store.get(`${data.property}`);
 });
 
 ipcMain.on('settings-set', (__event, data: { property: string; value: any }) => {
+    if (isAdminSetting(data.property)) return;
     if (data.value === undefined) {
         store.delete(data.property);
     } else {
@@ -215,6 +220,7 @@ ipcMain.on('settings-set', (__event, data: { property: string; value: any }) => 
 });
 
 ipcMain.handle('settings-set-sync', (__event, data: { property: string; value: any }) => {
+    if (isAdminSetting(data.property)) return;
     if (data.value === null) {
         store.delete(data.property);
     } else {

@@ -5,12 +5,14 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Group } from '/@/shared/components/group/group';
+import { Modal } from '/@/shared/components/modal/modal';
 import { ModalButton } from '/@/shared/components/modal/model-shared';
 import { PasswordInput } from '/@/shared/components/password-input/password-input';
 import { Spinner } from '/@/shared/components/spinner/spinner';
 import { Stack } from '/@/shared/components/stack/stack';
 import { Text } from '/@/shared/components/text/text';
 import { toast } from '/@/shared/components/toast/toast';
+import { useDisclosure } from '/@/shared/hooks/use-disclosure';
 
 const ADMIN_ACCESS_MODAL_ID = 'administrator-access';
 const ADMIN_PASSWORD_CHANGE_MODAL_ID = 'administrator-password-change';
@@ -20,6 +22,7 @@ const localSettings = isElectron() ? window.api.localSettings : null;
 interface AdministratorAccessFormProps {
     onCancel?: () => void;
     onSuccess: () => void;
+    quit?: boolean;
 }
 
 const AdministratorPasswordChangeForm = () => {
@@ -108,7 +111,7 @@ const AdministratorPasswordChangeForm = () => {
     );
 };
 
-const AdministratorAccessForm = ({ onCancel, onSuccess }: AdministratorAccessFormProps) => {
+const AdministratorAccessForm = ({ onCancel, onSuccess, quit }: AdministratorAccessFormProps) => {
     const { t } = useTranslation();
     const [configured, setConfigured] = useState<boolean>();
     const [confirmPassword, setConfirmPassword] = useState('');
@@ -124,7 +127,7 @@ const AdministratorAccessForm = ({ onCancel, onSuccess }: AdministratorAccessFor
     }, [t]);
 
     const cancel = () => {
-        closeModal(ADMIN_ACCESS_MODAL_ID);
+        if (!quit) closeModal(ADMIN_ACCESS_MODAL_ID);
         onCancel?.();
     };
 
@@ -139,6 +142,16 @@ const AdministratorAccessForm = ({ onCancel, onSuccess }: AdministratorAccessFor
 
         setIsSubmitting(true);
         try {
+            if (quit) {
+                if (await window.api.browser.confirmQuit(password)) {
+                    onSuccess();
+                } else {
+                    setPassword('');
+                    setError(t('setting.adminLockInvalidPassword'));
+                }
+                return;
+            }
+
             const success = configured
                 ? await localSettings?.adminPasswordVerify(password)
                 : await localSettings?.adminPasswordSet(password);
@@ -165,13 +178,26 @@ const AdministratorAccessForm = ({ onCancel, onSuccess }: AdministratorAccessFor
         return <Spinner container />;
     }
 
+    if (quit && !configured) {
+        return (
+            <Stack gap="md">
+                <Text>{error || t('setting.adminQuitNotConfigured')}</Text>
+                <Group justify="flex-end">
+                    <ModalButton onClick={cancel}>{t('common.cancel')}</ModalButton>
+                </Group>
+            </Stack>
+        );
+    }
+
     return (
         <form onSubmit={submit}>
             <Stack gap="md">
                 <Text>
-                    {configured
-                        ? t('setting.adminLockUnlockDescription')
-                        : t('setting.adminLockSetupDescription')}
+                    {quit
+                        ? t('setting.adminQuitDescription')
+                        : configured
+                          ? t('setting.adminLockUnlockDescription')
+                          : t('setting.adminLockSetupDescription')}
                 </Text>
                 <PasswordInput
                     autoFocus
@@ -198,13 +224,35 @@ const AdministratorAccessForm = ({ onCancel, onSuccess }: AdministratorAccessFor
                         {t('common.cancel')}
                     </ModalButton>
                     <ModalButton loading={isSubmitting} type="submit" variant="filled">
-                        {configured
-                            ? t('setting.adminLockUnlock')
-                            : t('setting.adminLockSetPassword')}
+                        {quit
+                            ? t('setting.adminQuitTitle')
+                            : configured
+                              ? t('setting.adminLockUnlock')
+                              : t('setting.adminLockSetPassword')}
                     </ModalButton>
                 </Group>
             </Stack>
         </form>
+    );
+};
+
+// Also available on the login and offline screens. Unmount on minimise so
+// an unattended password cannot be submitted after the window is restored.
+export const AdministratorQuit = () => {
+    const { t } = useTranslation();
+    const [opened, handlers] = useDisclosure(false);
+    const { close, open } = handlers;
+
+    useEffect(() => {
+        if (!isElectron() || !window.api.utils.isWindows()) return;
+        return window.api.browser.onQuitRequest((show) => (show ? open() : close()));
+    }, [close, open]);
+
+    if (!opened) return null;
+    return (
+        <Modal handlers={handlers} opened title={t('setting.adminQuitTitle')}>
+            <AdministratorAccessForm onCancel={close} onSuccess={close} quit />
+        </Modal>
     );
 };
 
