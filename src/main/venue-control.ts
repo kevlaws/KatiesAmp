@@ -151,7 +151,8 @@ export async function pollVenueMonitor(
             deviceId,
             reply.updatePlan,
             software,
-            !!command || (current.playback !== 'stopped' && current.playback !== 'paused'),
+            current.playback !== 'stopped' && current.playback !== 'paused',
+            !!command || !!controlCommand,
         );
     }
     return {

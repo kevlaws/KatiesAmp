@@ -179,3 +179,90 @@ test('both feeds use the player repository and stable releases never opt into be
         assert.ok(file.includes('channel: ' + channel));
     }
 });
+
+test('custom scheduled times prepare early, install only after the chosen instant and require fresh acknowledgement', async () => {
+    const { instance, testState: s, tick } = make();
+    const at = new Date(2026, 11, 24, 15, 45).getTime();
+    const custom = { ...plan, mode: 'scheduled', at, expiresAt: at + 900000 };
+    assert.equal(instance.report().timing, 2);
+    s.now = new Date(at - 1800001);
+    tick(custom);
+    assert.equal(s.downloads, 0);
+    s.now = new Date(at - 1800000);
+    tick(custom);
+    await flush();
+    tick(custom);
+    assert.equal(s.downloads, 1);
+    assert.equal(instance.report().status, 'ready');
+    s.now = new Date(at - 1);
+    tick(custom);
+    assert.equal(s.installs, 0);
+    s.now = new Date(at);
+    tick(custom, true);
+    assert.equal(s.installs, 0);
+    s.busy = 'downloads';
+    tick(custom);
+    assert.equal(s.installs, 0);
+    s.busy = undefined;
+    tick(custom);
+    assert.equal(s.installs, 0);
+    assert.equal(instance.report().status, 'installing');
+    tick(custom);
+    assert.equal(s.installs, 1);
+});
+
+test('confirmed immediate plans can restart during music but never during writes or other updates', async () => {
+    const { instance, testState: s, tick } = make();
+    s.now = today(15, 0);
+    const at = s.now.getTime();
+    const immediate = { ...plan, mode: 'now', at, expiresAt: at + 900000 };
+    tick(immediate, true);
+    await flush();
+    s.busy = 'downloads';
+    tick(immediate, true);
+    tick(immediate, true);
+    assert.equal(s.installs, 0);
+    assert.equal(instance.report().reason, 'downloads');
+    s.busy = 'playback';
+    tick(immediate, true);
+    assert.equal(s.installs, 0);
+    instance.receive('admin', immediate, instance.report(), true, true);
+    assert.equal(s.installs, 0);
+    tick(immediate, true);
+    assert.equal(s.installs, 0);
+    tick(immediate, true);
+    assert.equal(s.installs, 1);
+});
+
+test('expired or revoked immediate plans cannot install later, including after staging', async () => {
+    for (const revoke of [false, true]) {
+        const { instance, testState: s, tick } = make();
+        const at = s.now.getTime(),
+            immediate = { ...plan, mode: 'now', at, expiresAt: at + 900000 };
+        tick(immediate);
+        await flush();
+        if (revoke) tick(null);
+        else {
+            s.now = new Date(at + 900000);
+            tick(immediate);
+        }
+        assert.equal(s.installs, 0);
+        assert.ok(s.signal.aborted);
+        assert.equal(instance.report().status, revoke ? 'idle' : 'failed');
+        if (!revoke) assert.equal(instance.report().reason, 'window');
+    }
+});
+
+test('extended schedules reject unknown modes or incomplete/unbounded windows', () => {
+    const { testState: s, tick } = make();
+    const at = s.now.getTime();
+    for (const extra of [
+        { mode: 'later', at, expiresAt: at + 900000 },
+        { mode: 'now', at },
+        { mode: 'now', at, expiresAt: at + 900001 },
+        { at, expiresAt: at + 900000 },
+        { mode: 'scheduled', at: 'bad', expiresAt: at + 900000 },
+    ])
+        tick({ ...plan, ...extra });
+    assert.equal(s.downloads, 0);
+});
