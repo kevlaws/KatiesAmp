@@ -29,7 +29,7 @@ import packageJson from '../../package.json';
 import { offlineBusy, resolveOfflineSource } from './features/core/offline';
 import { disableMediaKeys, enableMediaKeys } from './features/core/player/media-keys';
 import { shutdownServer } from './features/core/remote';
-import { store } from './features/core/settings';
+import { store, verifyAdminPassword } from './features/core/settings';
 import { canHandleVisualizerDisplayMedia } from './features/core/visualizer';
 import log, { autoUpdaterLogInterface } from './logger';
 import MenuBuilder, { MenuPlaybackState } from './menu';
@@ -433,6 +433,30 @@ const createWinThumbarButtons = () => {
     }
 };
 
+const requestQuit = () => {
+    if (isWindows()) {
+        showMainWindow();
+        mainWindow?.webContents.send('renderer-quit-request', true);
+        return;
+    }
+    exitFromTray = true;
+    app.quit();
+};
+
+ipcMain.handle('window-confirm-quit', (event, password: unknown) => {
+    if (
+        !isWindows() ||
+        event.sender !== mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        !verifyAdminPassword(password)
+    ) {
+        return false;
+    }
+    shutdownServer();
+    app.quit();
+    return true;
+});
+
 const createTray = () => {
     let trayIcon: Electron.NativeImage | string;
 
@@ -487,17 +511,14 @@ const createTray = () => {
             label: 'Open main window',
         },
         {
-            click: () => {
-                exitFromTray = true;
-                app.quit();
-            },
+            click: requestQuit,
             label: 'Quit',
         },
     ]);
 
     if (!isMacOS()) {
         tray.on('click', () => {
-            if (store.get('window_minimize_to_tray') && mainWindow?.isVisible()) {
+            if (!isWindows() && store.get('window_minimize_to_tray') && mainWindow?.isVisible()) {
                 hideMainWindowToTray();
             } else {
                 showMainWindow();
@@ -604,7 +625,7 @@ async function createWindow(first = true): Promise<void> {
     });
 
     ipcMain.on('window-minimize', () => {
-        if (store.get('window_minimize_to_tray') === true) {
+        if (!isWindows() && store.get('window_minimize_to_tray') === true) {
             log.info('Main window minimized to tray');
             hideMainWindowToTray();
         } else {
@@ -617,6 +638,7 @@ async function createWindow(first = true): Promise<void> {
     });
 
     ipcMain.on('window-quit', () => {
+        if (isWindows()) return requestQuit();
         log.info('App quitting', { reason: 'window-quit' });
         shutdownServer();
         mainWindow?.close();
@@ -723,6 +745,10 @@ async function createWindow(first = true): Promise<void> {
 
             mainWindow.show();
             createWinThumbarButtons();
+        } else if (isWindows()) {
+            mainWindow.showInactive();
+            mainWindow.minimize();
+            createWinThumbarButtons();
         }
 
         log.info('Main window created', { startMinimized: startWindowMinimized && first });
@@ -782,6 +808,16 @@ async function createWindow(first = true): Promise<void> {
             store.set('fullscreen', mainWindow.isFullScreen());
         }
 
+        // Only intercept the player window. Both approved installers call app.quit(),
+        // which sets forceQuit before this event, even with a password prompt open.
+        if (isWindows()) {
+            if (!forceQuit) {
+                event.preventDefault();
+                mainWindow?.minimize();
+            }
+            return;
+        }
+
         if (!exitFromTray && store.get('window_exit_to_tray')) {
             event.preventDefault();
             log.info('Main window hidden to tray');
@@ -795,7 +831,9 @@ async function createWindow(first = true): Promise<void> {
     });
 
     mainWindow.on('minimize', () => {
-        if (store.get('window_minimize_to_tray') === true) {
+        if (isWindows()) {
+            mainWindow?.webContents.send('renderer-quit-request', false);
+        } else if (store.get('window_minimize_to_tray') === true) {
             log.info('Main window minimized to tray');
             setImmediate(() => {
                 hideMainWindowToTray();
@@ -804,6 +842,11 @@ async function createWindow(first = true): Promise<void> {
     });
 
     if (isWindows()) {
+        // Windows sign-out and shutdown can bypass before-quit. A cancelled
+        // query-session-end must never leave the player unlocked.
+        mainWindow.on('session-end', () => {
+            forceQuit = true;
+        });
         app.setAppUserModelId('com.kevlaws.katiesamp');
     }
 

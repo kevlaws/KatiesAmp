@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router';
 
 import { ShuffleAllContextModal } from '/@/renderer/features/player/components/shuffle-all-modal';
+import { AdministratorQuit } from '/@/renderer/features/settings/components/administrator-access-modal';
 import { SettingsContextModal } from '/@/renderer/features/settings/components/settings-modal';
 import { RouterErrorBoundary } from '/@/renderer/features/shared/components/router-error-boundary';
 import { AuthenticationOutlet } from '/@/renderer/layouts/authentication-outlet';
@@ -216,6 +217,7 @@ export const AppRouter = () => {
     const router = (
         <HashRouter useTransitions={false}>
             <ModalsProvider modals={appRouterModals}>
+                <AdministratorQuit />
                 <RouterErrorBoundary>
                     <Routes>
                         <Route element={<AuthenticationOutlet />}>

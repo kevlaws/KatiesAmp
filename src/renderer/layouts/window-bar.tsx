@@ -45,6 +45,9 @@ interface WindowBarControlsProps {
 
 const WindowsControls = ({ controls, title }: WindowBarControlsProps) => {
     const { handleClose, handleMaximize, handleMinimize } = controls;
+    const { t } = useTranslation();
+    const closeLabel =
+        browser && window.api.utils.isWindows() ? t('setting.minimizeToTaskbar') : undefined;
 
     return (
         <div className={styles.windowsContainer}>
@@ -62,9 +65,11 @@ const WindowsControls = ({ controls, title }: WindowBarControlsProps) => {
                     <RiCheckboxBlankLine size={13} />
                 </div>
                 <div
+                    aria-label={closeLabel}
                     className={clsx(styles.windowsButton, styles.exit)}
                     onClick={handleClose}
                     role="button"
+                    title={closeLabel}
                 >
                     <RiCloseLine size={19} />
                 </div>
