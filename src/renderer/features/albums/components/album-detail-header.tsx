@@ -134,11 +134,10 @@ export const AlbumDetailHeader = forwardRef<HTMLDivElement>((_props, ref) => {
 
         if (!album) return null;
 
-        const releaseTypes = album.releaseType
-            ? normalizeReleaseTypes([album.releaseType], t)
-            : null;
-
-        const releaseTypeText = releaseTypes?.length ? releaseTypes[0] : null;
+        const releaseTypeText =
+            album.releaseType && album.releaseType.toLowerCase() !== 'album'
+                ? normalizeReleaseTypes([album.releaseType], t)[0]
+                : t('entity.playlist', { count: 1 });
 
         if (releaseTypeText) {
             return (
