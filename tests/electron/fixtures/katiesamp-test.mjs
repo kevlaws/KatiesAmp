@@ -1,6 +1,6 @@
 import { test as base, _electron as electron, expect } from '@playwright/test';
 import electronPath from 'electron';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,15 +10,16 @@ import { startMockJellyfin } from './mock-jellyfin.mjs';
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(currentDirectory, '../../..');
-export const packageVersion = JSON.parse(
-    readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
-).version;
+const manifest = JSON.parse(readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
+export const electronVersion = manifest.devDependencies.electron;
+export const packageVersion = manifest.version;
 
 const isExpectedMediaCancellation = (message) =>
     message.startsWith('The play() request was interrupted by a new load request.') ||
     message.startsWith('The play() request was interrupted by a call to pause().');
 
 export const launchKatiesAmp = ({
+    appVersion = packageVersion,
     mockJellyfin,
     serverLock = 'true',
     useBrandedServerDefaults = false,
@@ -26,7 +27,23 @@ export const launchKatiesAmp = ({
 }) => {
     const packagedExecutablePath = process.env.KATIESAMP_EXECUTABLE_PATH;
     const args = [`--user-data-dir=${userDataDirectory}`];
-    if (!packagedExecutablePath) args.push(repositoryRoot);
+    if (!packagedExecutablePath) {
+        // Exercise both release channels through Electron's real app.getVersion().
+        if (appVersion !== packageVersion) {
+            const testManifest = {
+                main: path.resolve(repositoryRoot, manifest.main),
+                name: manifest.name,
+                version: appVersion,
+            };
+            writeFileSync(
+                path.join(userDataDirectory, 'package.json'),
+                JSON.stringify(testManifest),
+            );
+            args.push(userDataDirectory);
+        } else {
+            args.push(repositoryRoot);
+        }
+    }
 
     const environment = {
         ...process.env,
@@ -54,12 +71,14 @@ export const launchKatiesAmp = ({
 };
 
 export const test = base.extend({
+    appVersion: [packageVersion, { option: true }],
     electronApp: async (
-        { mockJellyfin, serverLock, useBrandedServerDefaults, userDataDirectory },
+        { appVersion, mockJellyfin, serverLock, useBrandedServerDefaults, userDataDirectory },
         use,
     ) => {
         const launchStartedAt = performance.now();
         const electronApp = await launchKatiesAmp({
+            appVersion,
             mockJellyfin,
             serverLock,
             useBrandedServerDefaults,
@@ -69,14 +88,21 @@ export const test = base.extend({
         await firstWindow.waitForLoadState('domcontentloaded');
         electronApp.katiesAmpLaunchDurationMs = performance.now() - launchStartedAt;
 
+        // Restart tests close the original Playwright connection before teardown.
+        const child = electronApp.process();
         await use(electronApp);
 
-        await electronApp
-            .evaluate(({ app }) => {
-                app.exit(0);
-            })
-            .catch(() => {});
-        await electronApp.close().catch(() => {});
+        // On Windows the main process can wait for its debugger after its windows close.
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const exited = new Promise((resolve) => child.once('exit', resolve));
+        const closeTimeout = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) child.kill();
+        }, 5_000);
+        try {
+            await Promise.race([electronApp.close(), exited]);
+        } finally {
+            clearTimeout(closeTimeout);
+        }
     },
     launchDurationMs: async ({ electronApp }, use) => {
         await use(electronApp.katiesAmpLaunchDurationMs);
@@ -185,3 +211,17 @@ export const navigateTo = async (page, route) => {
         window.location.hash = `#${nextRoute}`;
     }, route);
 };
+
+export async function openPlaybackSettings(page) {
+    await navigateTo(page, '/settings');
+    const administratorDialog = page.getByRole('dialog', { name: 'Administrator access' });
+    await expect(administratorDialog).toBeVisible();
+    await administratorDialog
+        .getByRole('textbox', { exact: true, name: 'Administrator password' })
+        .fill('restricted-features-test-password');
+    await administratorDialog
+        .getByRole('textbox', { exact: true, name: 'Confirm administrator password' })
+        .fill('restricted-features-test-password');
+    await administratorDialog.getByRole('button', { name: 'Set password and continue' }).click();
+    await page.getByRole('tab', { name: 'Playback' }).click();
+}

@@ -9,6 +9,7 @@ import isElectron from 'is-electron';
 import { shallow } from 'zustand/shallow';
 import { createWithEqualityFn } from 'zustand/traditional';
 
+import { getOfflinePlaylistStatusCounts } from '/@/renderer/features/offline/utils/offline-playlist-status';
 import { logger } from '/@/renderer/utils/logger';
 import { LibraryItem } from '/@/shared/types/domain-types';
 
@@ -81,9 +82,11 @@ const setSnapshot = (
     for (const album of albums) {
         const key = itemKey(album.serverId, album.id);
         albumsByKey[key] = album;
-        completeAlbums[key] = album.songIds.every((songId) =>
-            Boolean(entriesByKey[entryKey(album.serverId, songId)]),
-        );
+        completeAlbums[key] =
+            album.songIds.length > 0 &&
+            album.songIds.every((songId) =>
+                Boolean(entriesByKey[entryKey(album.serverId, songId)]),
+            );
     }
 
     const completePlaylists: Record<string, boolean> = {};
@@ -129,6 +132,8 @@ export const refreshOfflineDownloads = (): Promise<void> => {
 };
 
 const updateTask = (task: OfflineDownloadTask) => {
+    if (task.silent) return;
+
     useOfflineDownloadStore.setState((state) => {
         const tasks = { ...state.tasks, [task.id]: task };
         return {
@@ -149,7 +154,9 @@ export const refreshOfflineTasks = async () => {
     if (!offlineApi) return;
     const tasks = await offlineApi.listDownloadTasks();
     useOfflineDownloadStore.setState({
-        tasks: Object.fromEntries(tasks.map((task) => [task.id, task])),
+        tasks: Object.fromEntries(
+            tasks.filter((task) => !task.silent).map((task) => [task.id, task]),
+        ),
     });
 };
 
@@ -166,7 +173,9 @@ export const initOfflineDownloads = async () => {
         ]);
         useOfflineDownloadStore.setState((state) => ({
             tasks: {
-                ...Object.fromEntries(tasks.map((task) => [task.id, task])),
+                ...Object.fromEntries(
+                    tasks.filter((task) => !task.silent).map((task) => [task.id, task]),
+                ),
                 ...state.tasks,
             },
         }));
@@ -185,7 +194,7 @@ const taskProgress = (task: OfflineDownloadTask) => {
     return Math.round(Math.min(1, Math.max(0, value)) * 100);
 };
 
-const getStatus = (
+export const getOfflineItemStatus = (
     state: OfflineDownloadState,
     item: OfflineStatusItem,
     itemType: LibraryItem,
@@ -209,6 +218,7 @@ const getStatus = (
     const latestTask = Object.values(state.tasks)
         .filter(
             (task) =>
+                !task.silent &&
                 task.serverId === serverId &&
                 (type === 'track'
                     ? task.songIds.includes(item.id)
@@ -230,18 +240,25 @@ const getStatus = (
         complete = Boolean(state.completeAlbums[key]) && downloaded >= total;
     } else {
         const key = itemKey(serverId, item.id);
-        downloaded = state.playlistCounts[key] ?? 0;
-        total ||= state.playlists[key]?.songIds.length ?? downloaded;
-        complete = Boolean(state.completePlaylists[key]) && downloaded >= total;
+        const playlist = state.playlists[key];
+        const playlistStatus = getOfflinePlaylistStatusCounts({
+            currentTrackCount: item.songCount,
+            downloadedUniqueTracks: state.playlistCounts[key] ?? 0,
+            storedTrackCount: playlist?.trackCount,
+            storedUniqueTracks: playlist?.songIds.length ?? 0,
+        });
+        downloaded = playlistStatus.downloaded;
+        total = playlistStatus.total;
+        complete = Boolean(state.completePlaylists[key]) && playlistStatus.complete;
     }
 
     if (latestTask?.state === 'queued' || latestTask?.state === 'downloading') {
         return { downloaded, progress: taskProgress(latestTask), state: 'downloading', total };
     }
+    if (complete) return { downloaded, progress: 100, state: 'complete', total };
     if (latestTask?.state === 'error') {
         return { downloaded, progress: taskProgress(latestTask), state: 'error', total };
     }
-    if (complete) return { downloaded, progress: 100, state: 'complete', total };
     if (downloaded > 0) {
         return {
             downloaded,
@@ -254,4 +271,4 @@ const getStatus = (
 };
 
 export const useOfflineItemStatus = (item: OfflineStatusItem, itemType: LibraryItem) =>
-    useOfflineDownloadStore((state) => getStatus(state, item, itemType), shallow);
+    useOfflineDownloadStore((state) => getOfflineItemStatus(state, item, itemType), shallow);

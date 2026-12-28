@@ -100,7 +100,7 @@ export async function query(
     try {
         result = await axios.get<LrcLibTrackResponse>(FETCH_URL, {
             headers: {
-                'User-Agent': 'KatiesAmp (https://github.com/kevlaws/feishin)',
+                'User-Agent': 'KatiesAmp (https://github.com/kevlaws/KatiesAmp)',
             },
             params: {
                 album_name: params.album,

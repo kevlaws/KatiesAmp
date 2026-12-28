@@ -1,4 +1,11 @@
-import { contextBridge, webUtils } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+
+import type {
+    PairingResult,
+    VenueIdentity,
+    VenuePoll,
+    VenueReply,
+} from '../shared/types/venue-control';
 
 import { autodiscover } from './autodiscover';
 import { browser } from './browser';
@@ -33,6 +40,13 @@ const api = {
     offline,
     remote,
     utils,
+    venuePlaylists: {
+        fullControls: ipcRenderer.sendSync('venue-control-available') === true,
+        importPairing: (identity: VenueIdentity): Promise<PairingResult> =>
+            ipcRenderer.invoke('venue-import-pairing', identity),
+        poll: (input: VenuePoll): Promise<VenueReply> =>
+            ipcRenderer.invoke('venue-control-poll', input),
+    },
     visualizer,
 };
 

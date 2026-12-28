@@ -57,7 +57,10 @@ interface PlayerEventsCallbacks {
         prev: { shuffle: PlayerShuffle },
     ) => void;
     onPlayerSpeed?: (properties: { speed: number }, prev: { speed: number }) => void;
-    onPlayerStatus?: (properties: { status: PlayerStatus }, prev: { status: PlayerStatus }) => void;
+    onPlayerStatus?: (
+        properties: { fadeDuration?: number; status: PlayerStatus },
+        prev: { status: PlayerStatus },
+    ) => void;
     onPlayerStop?: (properties: { id?: string; index?: number; reset: boolean }) => void;
     onPlayerVolume?: (properties: { volume: number }, prev: { volume: number }) => void;
     onQueueCleared?: () => void;

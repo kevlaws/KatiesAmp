@@ -47,7 +47,7 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
     const [isResizing, setIsResizing] = useState(false);
     const [isResizingRight, setIsResizingRight] = useState(false);
 
-    const rightSidebarRef = useRef<HTMLDivElement | null>(null);
+    const rightSidebarRef = useRef<HTMLElement | null>(null);
     const mainContentRef = useRef<HTMLDivElement | null>(null);
     const initialRightWidthRef = useRef<string>(rightWidth);
     const initialRightHeightRef = useRef<string>(rightHeight);
@@ -73,23 +73,12 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
             } else {
                 setIsResizingRight(true);
                 if (mainContentRef.current && rightSidebarRef.current && mouseEvent) {
+                    // Start from the visible panel when the grid limits its saved dimensions.
                     if (position === 'top') {
-                        const currentHeight =
-                            mainContentRef.current.style.getPropertyValue('--right-sidebar-height');
-                        if (currentHeight) {
-                            initialRightHeightRef.current = currentHeight;
-                        } else {
-                            initialRightHeightRef.current = rightHeight;
-                        }
+                        initialRightHeightRef.current = `${rightSidebarRef.current.offsetHeight}px`;
                         initialMouseYRef.current = mouseEvent.clientY;
                     } else {
-                        const currentWidth =
-                            mainContentRef.current.style.getPropertyValue('--right-sidebar-width');
-                        if (currentWidth) {
-                            initialRightWidthRef.current = currentWidth;
-                        } else {
-                            initialRightWidthRef.current = rightWidth;
-                        }
+                        initialRightWidthRef.current = `${rightSidebarRef.current.offsetWidth}px`;
                         initialMouseXRef.current = mouseEvent.clientX;
                     }
                 } else {

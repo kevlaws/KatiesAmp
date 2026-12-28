@@ -142,11 +142,13 @@ interface State {
         seekToTimestamp: string;
         shuffle: PlayerShuffle;
         speed: number;
+        standardCrossfadeDuration?: number;
         status: PlayerStatus;
         transitionType: PlayerStyle;
         volume: number;
     };
     queue: QueueData;
+    venueFadeDuration: number;
 }
 
 // Calculates the next song based on repeat mode and current position
@@ -358,13 +360,15 @@ function generateShuffledIndexes(length: number): number[] {
     return shuffleInPlace(indexes);
 }
 
+const MAX_CROSSFADE_SECONDS = 21;
+
 const initialState: State = {
     fadeToNextActive: false,
     hydrated: false,
     mpvInitialized: false,
     player: {
-        crossfadeDuration: 5,
-        crossfadeStyle: CrossfadeStyle.EQUAL_POWER,
+        crossfadeDuration: MAX_CROSSFADE_SECONDS,
+        crossfadeStyle: CrossfadeStyle.SMART,
         index: -1,
         muted: false,
         pauseOnNextSongEnd: false,
@@ -387,6 +391,7 @@ const initialState: State = {
         songs: {},
         source: null,
     },
+    venueFadeDuration: 0,
 };
 
 export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
@@ -546,59 +551,8 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                         }
                         case Play.NOW: {
                             clearActiveRadio();
-
-                            set((state) => {
-                                newItems.forEach((item) => {
-                                    state.queue.songs[item._uniqueId] = item;
-                                });
-
-                                state.queue.default = [];
-                                state.player.index = 0;
-                                state.player.status = PlayerStatus.PLAYING;
-                                state.player.playerNum = 1;
-                                setTimestampStore(0);
-                                state.queue.default = newUniqueIds;
-                                resetQueueCycle(state, newItems, newUniqueIds);
-                                cleanupOrphanedSongs(state);
-
-                                if (state.player.shuffle === PlayerShuffle.TRACK) {
-                                    // If targetSongUniqueId is provided, ensure it's at position 0 in shuffled array
-                                    if (targetSongUniqueId) {
-                                        const initialIndex = newUniqueIds.findIndex(
-                                            (id) => id === targetSongUniqueId,
-                                        );
-                                        if (initialIndex !== -1) {
-                                            const allIndexes = Array.from(
-                                                { length: newUniqueIds.length },
-                                                (_, i) => i,
-                                            );
-
-                                            const remainingIndexes = allIndexes.filter(
-                                                (idx) => idx !== initialIndex,
-                                            );
-
-                                            const shuffledRemaining = shuffleInPlace([
-                                                ...remainingIndexes,
-                                            ]);
-
-                                            state.queue.shuffled = [
-                                                initialIndex,
-                                                ...shuffledRemaining,
-                                            ];
-                                        } else {
-                                            // Fallback: if initial song not found, generate normally
-                                            state.queue.shuffled = generateShuffledIndexes(
-                                                newUniqueIds.length,
-                                            );
-                                        }
-                                    } else {
-                                        state.queue.shuffled = generateShuffledIndexes(
-                                            newUniqueIds.length,
-                                        );
-                                    }
-                                }
-                            });
-
+                            const queue = prepareImmediateQueue(newItems, targetSongUniqueId);
+                            set((state) => queue.apply(state, 1, 0));
                             emitPlayerPlayEvent(targetSongUniqueId, set, get);
                             break;
                         }
@@ -1728,8 +1682,12 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
 
                     const sourceItems = items.map((item) => ({
                         ...item,
+                        _contextAlbumName:
+                            source.type === LibraryItem.ALBUM ? source.name : undefined,
                         _contextPlaylistId:
                             source.type === LibraryItem.PLAYLIST ? source.id : undefined,
+                        _contextPlaylistName:
+                            source.type === LibraryItem.PLAYLIST ? source.name : undefined,
                     }));
                     const newItems = sourceItems.map(toQueueSong);
                     const newUniqueIds = newItems.map((item) => item._uniqueId);
@@ -1880,13 +1838,25 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                 ...initialState,
                 setCrossfadeDuration: (duration: number) => {
                     set((state) => {
-                        const normalizedDuration = Math.max(3, Math.min(21, duration));
+                        const normalizedDuration = Math.max(
+                            3,
+                            Math.min(MAX_CROSSFADE_SECONDS, duration),
+                        );
                         state.player.crossfadeDuration = normalizedDuration;
                     });
                 },
                 setCrossfadeStyle: (style: CrossfadeStyle) => {
-                    set((state) => {
-                        state.player.crossfadeStyle = style;
+                    set(({ player }) => {
+                        if (style === player.crossfadeStyle) return;
+
+                        if (style === CrossfadeStyle.SMART) {
+                            player.standardCrossfadeDuration = player.crossfadeDuration;
+                            player.crossfadeDuration = MAX_CROSSFADE_SECONDS;
+                        } else if (player.crossfadeStyle === CrossfadeStyle.SMART) {
+                            player.crossfadeDuration =
+                                player.standardCrossfadeDuration ?? MAX_CROSSFADE_SECONDS;
+                        }
+                        player.crossfadeStyle = style;
                     });
                 },
                 setPauseOnNextSongEnd: (value: boolean) => {
@@ -2073,6 +2043,10 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                 const merged = merge(currentState, persistedState);
 
                 if (merged.player) {
+                    // Older installs could save a duration without a style. Keep their old default.
+                    if (persistedState?.player && persistedState.player.crossfadeStyle == null) {
+                        merged.player.crossfadeStyle = CrossfadeStyle.EQUAL_POWER;
+                    }
                     merged.player.volume = Math.min(100, Math.max(0, merged.player.volume));
                 }
 
@@ -2330,12 +2304,18 @@ export const subscribePlayerVolume = (
 };
 
 export const subscribePlayerStatus = (
-    onChange: (properties: { status: PlayerStatus }, prev: { status: PlayerStatus }) => void,
+    onChange: (
+        properties: { fadeDuration?: number; status: PlayerStatus },
+        prev: { status: PlayerStatus },
+    ) => void,
 ) => {
     return usePlayerStoreBase.subscribe(
         (state) => state.player.status,
         (status, prevStatus) => {
-            onChange({ status }, { status: prevStatus });
+            onChange(
+                { fadeDuration: usePlayerStoreBase.getState().venueFadeDuration, status },
+                { status: prevStatus },
+            );
         },
     );
 };
@@ -2556,7 +2536,9 @@ export const updateQueueSong = (songId: string, updatedSong: Song) => {
                 const uniqueId = song._uniqueId;
                 state.queue.songs[song._uniqueId] = {
                     ...updatedSong,
+                    _contextAlbumName: song._contextAlbumName,
                     _contextPlaylistId: song._contextPlaylistId,
+                    _contextPlaylistName: song._contextPlaylistName,
                     _uniqueId: uniqueId,
                 };
             }
@@ -2566,6 +2548,35 @@ export const updateQueueSong = (songId: string, updatedSong: Song) => {
 
 export const useCurrentPlaylistContextId = () => {
     return usePlayerStoreBase((state) => state.getCurrentSong()?._contextPlaylistId ?? null);
+};
+
+export const updateQueueAlbumContextName = (albumId: string, name: string) => {
+    usePlayerStoreBase.setState((state) => {
+        Object.values(state.queue.songs).forEach((song) => {
+            if (song.albumId === albumId) {
+                song._contextAlbumName = name;
+            }
+        });
+        if (state.queue.source?.type === LibraryItem.ALBUM && state.queue.source.id === albumId) {
+            state.queue.source.name = name;
+        }
+    });
+};
+
+export const updateQueuePlaylistContextName = (playlistId: string, name: string) => {
+    usePlayerStoreBase.setState((state) => {
+        Object.values(state.queue.songs).forEach((song) => {
+            if (song._contextPlaylistId === playlistId) {
+                song._contextPlaylistName = name;
+            }
+        });
+        if (
+            state.queue.source?.type === LibraryItem.PLAYLIST &&
+            state.queue.source.id === playlistId
+        ) {
+            state.queue.source.name = name;
+        }
+    });
 };
 
 export const usePlayerMuted = () => {
@@ -2661,6 +2672,97 @@ export const usePlayerQueue = () => {
         }),
     );
 };
+
+export function fadeVenueStatus(status: PlayerStatus) {
+    usePlayerStoreBase.setState((state) => {
+        state.venueFadeDuration = 3000;
+        state.player.status = status;
+    });
+    usePlayerStoreBase.setState({ venueFadeDuration: 0 });
+}
+
+export function prepareVenueQueue(songs: Song[]) {
+    const queue = prepareImmediateQueue(songs.map(toQueueSong));
+    return {
+        commit(slot: 1 | 2, elapsed: number) {
+            clearActiveRadio();
+            usePlayerStoreBase.setState((state) => queue.apply(state, slot, elapsed));
+        },
+        song: queue.first,
+    };
+}
+
+export function replaceAfterCurrentTrack(songs: Song[], expected: string) {
+    const state = usePlayerStoreBase.getState();
+    const current = state.getCurrentSong();
+    if (
+        !songs.length ||
+        !current ||
+        current._uniqueId !== expected ||
+        state.player.status !== PlayerStatus.PLAYING ||
+        state.fadeToNextActive ||
+        state.player.repeat === PlayerRepeat.ONE ||
+        state.player.pauseOnNextSongEnd
+    )
+        return false;
+    const items = songs.map(toQueueSong);
+    const ids = items.map((item) => item._uniqueId);
+    usePlayerStoreBase.setState((draft) => {
+        for (const item of items) draft.queue.songs[item._uniqueId] = item;
+        draft.player.index = 0;
+        draft.queue.default = [expected, ...ids];
+        draft.queue.shuffled =
+            draft.player.shuffle === PlayerShuffle.TRACK
+                ? [0, ...shuffleInPlace(ids.map((_, index) => index + 1))]
+                : [];
+        resetQueueCycle(draft, items, ids);
+        cleanupOrphanedSongs(draft);
+    });
+    const unsubscribe = usePlayerStoreBase.subscribe(
+        (s) => s.getCurrentSong()?._uniqueId,
+        (next) => {
+            if (next === expected) return;
+            unsubscribe();
+            const latest = usePlayerStoreBase.getState();
+            if (latest.queue.default.includes(expected)) latest.clearSelected([current]);
+        },
+    );
+    return true;
+}
+
+export function setVenueRequests(songs: Song[], track: string, expectedQueue: string) {
+    const state = usePlayerStoreBase.getState();
+    if (
+        songs.length > 5 ||
+        state.getCurrentSong()?._uniqueId !== track ||
+        venueRequests()
+            .map((song) => song._uniqueId)
+            .join('.') !== expectedQueue ||
+        state.fadeToNextActive ||
+        (songs.length > 0 &&
+            (state.player.repeat === PlayerRepeat.ONE || state.player.pauseOnNextSongEnd))
+    )
+        return false;
+    const old = state
+        .getQueue()
+        .items.filter((song) => song._venueRequest && song._uniqueId !== track);
+    if (old.length) state.clearSelected(old);
+    if (songs.length)
+        usePlayerStoreBase.getState().addToQueueByUniqueId(
+            songs.map((song) => ({ ...song, _venueRequest: true })),
+            track,
+            'bottom',
+        );
+    return true;
+}
+
+export function venueRequests() {
+    const state = usePlayerStoreBase.getState();
+    const order = state.getPlaybackQueue().items;
+    const current = state.getCurrentSong()?._uniqueId;
+    const index = order.findIndex((song) => song._uniqueId === current);
+    return order.slice(index + 1).filter((song) => song._venueRequest);
+}
 
 function appendMissingQueueIds(state: PlaybackQueueState, uniqueIds: string[]) {
     const existingIds = new Set(state.queue.default);
@@ -2971,8 +3073,12 @@ function getQueueSource(items: QueueSong[], uniqueIds: string[]): null | QueueSo
     );
 
     if (playlistIds.size === 1) {
+        const playlistId = [...playlistIds][0];
         return {
-            id: [...playlistIds][0],
+            id: playlistId,
+            name:
+                items.find((item) => item._contextPlaylistId === playlistId)
+                    ?._contextPlaylistName ?? undefined,
             trackIds: [...uniqueIds],
             type: LibraryItem.PLAYLIST,
         };
@@ -2980,8 +3086,10 @@ function getQueueSource(items: QueueSong[], uniqueIds: string[]): null | QueueSo
 
     const albumIds = new Set(items.map((item) => item.albumId).filter(Boolean));
     if (albumIds.size === 1) {
+        const albumId = [...albumIds][0];
         return {
-            id: [...albumIds][0],
+            id: albumId,
+            name: items.find((item) => item.albumId === albumId)?._contextAlbumName ?? undefined,
             trackIds: [...uniqueIds],
             type: LibraryItem.ALBUM,
         };
@@ -2992,6 +3100,31 @@ function getQueueSource(items: QueueSong[], uniqueIds: string[]): null | QueueSo
 
 function parseUniqueSeekToTimestamp(timestamp: string) {
     return Number(timestamp.split('-')[0]);
+}
+
+function prepareImmediateQueue(items: QueueSong[], firstId?: string) {
+    const ids = items.map((song) => song._uniqueId);
+    const shuffle = usePlayerStoreBase.getState().player.shuffle;
+    const order = shuffle === PlayerShuffle.TRACK ? generateShuffledIndexes(ids.length) : [];
+    const firstIndex = firstId ? ids.indexOf(firstId) : -1;
+    if (order.length && firstIndex >= 0) {
+        order.splice(order.indexOf(firstIndex), 1);
+        order.unshift(firstIndex);
+    }
+    return {
+        apply(state: PlayerState, slot: 1 | 2, elapsed: number) {
+            for (const item of items) state.queue.songs[item._uniqueId] = item;
+            state.queue.default = ids;
+            state.queue.shuffled = order;
+            state.player.index = 0;
+            state.player.playerNum = slot;
+            state.player.status = PlayerStatus.PLAYING;
+            setTimestampStore(elapsed);
+            resetQueueCycle(state, items, ids);
+            cleanupOrphanedSongs(state);
+        },
+        first: items[order[0] ?? 0],
+    };
 }
 
 function refillConsumedQueue(state: Pick<State, 'player' | 'queue'>) {

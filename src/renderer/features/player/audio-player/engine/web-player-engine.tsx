@@ -1,7 +1,14 @@
 import type { RefObject } from 'react';
 import type ReactPlayer from 'react-player';
 
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useImperativeHandle,
+    useRef,
+    useState,
+    useSyncExternalStore,
+} from 'react';
 
 import { AudioPlayer, PlayerOnProgressProps } from '/@/renderer/features/player/audio-player/types';
 import {
@@ -40,14 +47,52 @@ interface WebPlayerEngineProps {
     playerRef: RefObject<null | WebPlayerEngineHandle>;
     playerStatus: PlayerStatus;
     preservesPitch: boolean;
+    songUniqueId1?: string;
+    songUniqueId2?: string;
     speed?: number;
     src1: string | undefined;
     src2: string | undefined;
+    tightSmartEntry?: boolean;
+    trackGainDB1?: number;
+    trackGainDB2?: number;
+    venueHandoffPending?: boolean;
     volume: number;
 }
 
 const MAX_NETWORK_RETRIES = 5;
 const NETWORK_RETRY_DELAY_MS = 2000;
+const OFFLINE_PROTOCOL = 'feishin-offline:';
+
+const subscribeToWebPlaybackSource = (notify: () => void) => {
+    const events = ['emptied', 'error', 'loadedmetadata'];
+    const onSourceChange = (event: Event) => {
+        if (event.target instanceof HTMLAudioElement) notify();
+    };
+    // Media loading events do not bubble. The player elements can mount after the panel.
+    events.forEach((event) => document.addEventListener(event, onSourceChange, true));
+    return () =>
+        events.forEach((event) => document.removeEventListener(event, onSourceChange, true));
+};
+
+export const useWebPlaybackSource = (playerNum: number, songUniqueId: string | undefined) =>
+    useSyncExternalStore(subscribeToWebPlaybackSource, () => {
+        if (!songUniqueId) return null;
+        const player = document.getElementById(`web-player-${playerNum}`);
+        if (player?.dataset.songUniqueId !== songUniqueId) return null;
+
+        const audio = player.querySelector('audio');
+        if (
+            !audio ||
+            audio.error ||
+            audio.readyState < HTMLMediaElement.HAVE_METADATA ||
+            audio.currentSrc !== audio.src
+        ) {
+            return null;
+        }
+        if (audio.currentSrc.startsWith(OFFLINE_PROTOCOL)) return 'offline';
+        if (/^https?:/.test(audio.currentSrc)) return 'server';
+        return null;
+    });
 
 // Store volume is 0-100; clamp the normalized result so HTMLMediaElement.volume
 // never receives a value outside [0, 1] (throws IndexSizeError in some engines)
@@ -82,9 +127,13 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         playerRef,
         playerStatus,
         preservesPitch,
+        songUniqueId1,
+        songUniqueId2,
         speed,
         src1,
         src2,
+        trackGainDB1,
+        trackGainDB2,
         volume,
     } = props;
 
@@ -239,7 +288,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
 
             if (
                 isNetworkError &&
-                source?.startsWith('feishin-offline:') &&
+                source?.startsWith(OFFLINE_PROTOCOL) &&
                 !offlineRecoveryAttemptedRef.current
             ) {
                 offlineRecoveryAttemptedRef.current = true;
@@ -350,21 +399,48 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         offlineRecoveryAttempted2.current = false;
     }, [src1, src2]);
 
-    // When not playing, always pause both players — even during a transition
-    useEffect(() => {
+    const { venueHandoffPending } = props;
+    const syncActivePlayer = useCallback(() => {
         if (playerStatus !== PlayerStatus.PLAYING) {
             pauseBothPlayers();
             return;
         }
-        if (isTransitioning) {
+        // A second canplay can arrive after play() but before React renders the transition.
+        // The pending playlist switch already owns the incoming player at that point.
+        if (isTransitioning || venueHandoffPending) {
             return;
         }
-        if (playerNum === 1) {
-            player2Ref.current?.getInternalPlayer()?.pause();
-        } else {
-            player1Ref.current?.getInternalPlayer()?.pause();
+        const active = (playerNum === 1 ? player1Ref : player2Ref).current?.getInternalPlayer();
+        const inactive = (playerNum === 1 ? player2Ref : player1Ref).current?.getInternalPlayer();
+        inactive?.pause();
+        const source = playerNum === 1 ? src1 : src2;
+        // ReactPlayer can retain its playing flag after a manually pre-started deck is paused.
+        // Reconcile the loaded active audio as ownership passes to the next track.
+        if (
+            source &&
+            active?.paused &&
+            active.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+            active.currentSrc === new URL(source, document.baseURI).href
+        ) {
+            void active.play().catch((error: unknown) => {
+                if (error instanceof Error && error.name === 'AbortError') return;
+                logger.warn('Active audio deck could not start after a track handover', {
+                    error: error instanceof Error ? error.name : 'PlaybackError',
+                    player: playerNum,
+                });
+            });
         }
-    }, [isTransitioning, playerNum, playerStatus, pauseBothPlayers]);
+    }, [
+        isTransitioning,
+        playerNum,
+        playerStatus,
+        pauseBothPlayers,
+        src1,
+        src2,
+        venueHandoffPending,
+    ]);
+
+    useEffect(syncActivePlayer, [syncActivePlayer]);
 
     useEffect(() => {
         const player1 = player1Ref.current?.getInternalPlayer();
@@ -384,8 +460,9 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 internal.preservesPitch = preservesPitch;
             }
             onStartedPlayer1(player);
+            syncActivePlayer();
         },
-        [onStartedPlayer1, preservesPitch],
+        [onStartedPlayer1, preservesPitch, syncActivePlayer],
     );
 
     const handleOnReadyPlayer2 = useCallback(
@@ -395,13 +472,17 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 internal.preservesPitch = preservesPitch;
             }
             onStartedPlayer2(player);
+            syncActivePlayer();
         },
-        [onStartedPlayer2, preservesPitch],
+        [onStartedPlayer2, preservesPitch, syncActivePlayer],
     );
 
     if (isLoading || !ReactPlayerComponent) {
         return <div id="web-player-engine" style={{ display: 'none' }} />;
     }
+
+    // The usual 250 ms progress tick can miss a short quiet tail by nearly a beat.
+    const entryInterval = props.tightSmartEntry ? 35 : 250;
 
     return (
         <div id="web-player-engine" style={{ display: 'none' }}>
@@ -410,6 +491,8 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                     file: { attributes: { crossOrigin: 'anonymous' }, forceAudio: true },
                 }}
                 controls={false}
+                data-song-unique-id={songUniqueId1}
+                data-track-gain-db={trackGainDB1}
                 height={0}
                 id="web-player-1"
                 loop={loopPlayer1}
@@ -429,7 +512,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 onReady={handleOnReadyPlayer1}
                 playbackRate={speed || 1}
                 playing={playerNum === 1 && playerStatus === PlayerStatus.PLAYING}
-                progressInterval={isTransitioning ? 10 : 250}
+                progressInterval={isTransitioning ? 10 : playerNum === 1 ? entryInterval : 250}
                 ref={player1Ref}
                 url={src1 || EMPTY_SOURCE}
                 volume={volume1}
@@ -440,6 +523,8 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                     file: { attributes: { crossOrigin: 'anonymous' }, forceAudio: true },
                 }}
                 controls={false}
+                data-song-unique-id={songUniqueId2}
+                data-track-gain-db={trackGainDB2}
                 height={0}
                 id="web-player-2"
                 loop={loopPlayer2}
@@ -459,7 +544,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                 onReady={handleOnReadyPlayer2}
                 playbackRate={speed || 1}
                 playing={playerNum === 2 && playerStatus === PlayerStatus.PLAYING}
-                progressInterval={isTransitioning ? 10 : 250}
+                progressInterval={isTransitioning ? 10 : playerNum === 2 ? entryInterval : 250}
                 ref={player2Ref}
                 url={src2 || EMPTY_SOURCE}
                 volume={volume2}

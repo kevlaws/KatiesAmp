@@ -1,29 +1,50 @@
+import type { QueueSong } from '/@/shared/types/domain-types';
 import type { RefObject } from 'react';
 
 import isElectron from 'is-electron';
-import { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 import { playerHandoff } from './player-handoff';
 
 import { eventEmitter } from '/@/renderer/events/event-emitter';
 import { usePlayerEvents } from '/@/renderer/features/player/audio-player/hooks/use-player-events';
-import { getSongUrl } from '/@/renderer/features/player/audio-player/hooks/use-stream-url';
+import {
+    getSongSource,
+    type SongSource,
+} from '/@/renderer/features/player/audio-player/hooks/use-stream-url';
 import { AudioPlayer, PlayerOnProgressProps } from '/@/renderer/features/player/audio-player/types';
+import {
+    AUDIO_OUTPUT_RETRY_DELAYS_MS,
+    resolveAudioOutputDeviceId,
+} from '/@/renderer/features/player/audio-player/utils/audio-output';
+import { isCurrentMpvQueuePair } from '/@/renderer/features/player/audio-player/utils/mpv-queue-sync';
+import {
+    getMpvTrackAudioConfiguration,
+    getMpvTrackAudioProperties,
+    hasMpvQueueEntry,
+    MPV_AUDIO_CONFIGURATION_CHANGED,
+    setMpvQueueGains,
+} from '/@/renderer/features/player/audio-player/utils/mpv-track-audio';
 import { useRadioStore } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { getMpvProperties } from '/@/renderer/features/settings/components/playback/mpv-properties';
 import {
+    clearMpvLoudnessTelemetry,
     setMpvInitialized,
+    setMpvLoudnessTelemetry,
     useMpvInitialized,
     usePlaybackSettings,
     usePlayerActions,
     usePlayerSong,
     usePlayerStore,
     useSettingsStore,
+    useSettingsStoreActions,
 } from '/@/renderer/store';
 import { logger } from '/@/renderer/utils/logger';
 import { PlayerStatus } from '/@/shared/types/types';
 
-export interface MpvPlayerEngineHandle extends AudioPlayer {}
+export interface MpvPlayerEngineHandle extends AudioPlayer {
+    waitForQueueSync: () => Promise<void>;
+}
 
 interface MpvPlayerEngineProps {
     isMuted: boolean;
@@ -43,6 +64,28 @@ const ipc = isElectron() ? window.api.ipc : null;
 
 const PROGRESS_UPDATE_INTERVAL = 250;
 
+const resolveMpvSongAudio = (song: QueueSong | undefined) =>
+    getMpvTrackAudioConfiguration(song, useSettingsStore.getState().playback);
+
+const publishMpvLoudnessTelemetry = (
+    song: QueueSong | undefined,
+    configuration: ReturnType<typeof resolveMpvSongAudio>,
+) => {
+    if (!song) {
+        clearMpvLoudnessTelemetry();
+        return;
+    }
+
+    setMpvLoudnessTelemetry({
+        adjustment: configuration.adjustment,
+        audioFilters: configuration.audioFilters,
+        configuredAt: Date.now(),
+        replayGainMode: configuration.replayGainMode,
+        songId: song.id,
+        songUniqueId: song._uniqueId,
+    });
+};
+
 export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
     const {
         isMuted,
@@ -56,16 +99,23 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
         volume,
     } = props;
 
-    const [internalVolume, setInternalVolume] = useState(volume / 100 || 0);
+    const internalVolume = useRef(volume);
+    const setOutputVolume = useCallback((value: number) => {
+        internalVolume.current = value;
+        mpvPlayer?.volume(value);
+    }, []);
     const isInitialized = useMpvInitialized();
     const currentSong = usePlayerSong();
+    const { setSettings } = useSettingsStoreActions();
 
     const progressIntervalRef = useRef<NodeJS.Timeout | null>(null);
     const hasPopulatedQueueRef = useRef<boolean>(false);
     const isMountedRef = useRef<boolean>(true);
+    const queueSyncGenerationRef = useRef(0);
+    const queueSyncPromiseRef = useRef<Promise<void>>(Promise.resolve());
     const [initializationTick, setInitializationTick] = useState(0);
 
-    const { mpvAudioDeviceId, transcode } = usePlaybackSettings();
+    const { mpvAudioDeviceId, mpvAudioDeviceLabel, transcode } = usePlaybackSettings();
     const mpvExtraParameters = useSettingsStore((store) => store.playback.mpvExtraParameters);
     const mpvProperties = useSettingsStore((store) => store.playback.mpvProperties);
     const [reloadTrigger, setReloadTrigger] = useState(0);
@@ -122,6 +172,8 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
             const properties: Record<string, any> = {
                 ...getMpvProperties(mpvProperties),
                 'audio-pitch-correction': preservePitch === false ? 'no' : 'yes',
+                // Per-file load options apply the resolved gain once.
+                replaygain: 'no',
                 speed: speed,
                 volume: volume,
             };
@@ -136,43 +188,63 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
                 properties,
             });
 
-            // Apply EQ and compressor filters after MPV has initialized
-            const { compressor, equalizer, volumeLevelingMode } =
-                useSettingsStore.getState().playback;
-            const { buildMpvAudioFilters } =
-                await import('/@/renderer/features/settings/components/playback/mpv-audio-filters');
-            const filterStr = buildMpvAudioFilters(equalizer, compressor, volumeLevelingMode);
-            mpvPlayer?.setProperties({ af: filterStr });
+            const playerData = usePlayerStore.getState().getPlayerData();
+            mpvPlayer?.setProperties(
+                getMpvTrackAudioProperties(resolveMpvSongAudio(playerData.currentSong)),
+            );
 
             // After initialization, populate the queue if currentSrc is available
             // Don't override queue if radio is active
             const radioState = useRadioStore.getState();
 
             if (!radioState.currentStreamUrl) {
-                const playerData = usePlayerStore.getState().getPlayerData();
-                let currentSongUrl: string | undefined;
-                let nextSongUrl: string | undefined;
+                let currentSource: SongSource | undefined;
+                let nextSource: SongSource | undefined;
                 try {
-                    currentSongUrl = playerData.currentSong
-                        ? await getSongUrl(playerData.currentSong, transcode, true)
-                        : undefined;
-                    nextSongUrl = playerData.nextSong
-                        ? await getSongUrl(playerData.nextSong, transcode, true)
-                        : undefined;
+                    [currentSource, nextSource] = await Promise.all([
+                        playerData.currentSong &&
+                            getSongSource(playerData.currentSong, transcode, {
+                                skipAutoTranscode: true,
+                            }),
+                        playerData.nextSong &&
+                            getSongSource(playerData.nextSong, transcode, {
+                                skipAutoTranscode: true,
+                            }),
+                    ]);
                 } catch (err) {
                     logger.error('mpv re-init: getSongUrl failed, queue left unpopulated', {
                         error: err,
                     });
                 }
 
-                if (currentSongUrl && !hasPopulatedQueueRef.current && mpvPlayer) {
+                if (
+                    currentSource?.url &&
+                    !isCancelled &&
+                    !hasPopulatedQueueRef.current &&
+                    mpvPlayer
+                ) {
                     const isDifferentNextSong =
                         playerData.nextSong &&
                         playerData.nextSong.id !== playerData.currentSong?.id;
-                    const safeNextSongUrl = isDifferentNextSong ? nextSongUrl : undefined;
+                    const safeNextUrl = isDifferentNextSong ? nextSource?.url : undefined;
                     const shouldPause =
                         usePlayerStore.getState().player.status !== PlayerStatus.PLAYING;
-                    mpvPlayer.setQueue(currentSongUrl, safeNextSongUrl, shouldPause);
+                    setMpvQueueGains(
+                        playerData.currentSong,
+                        playerData.nextSong,
+                        nextSource,
+                        currentSource,
+                    );
+                    const currentAudioConfiguration = resolveMpvSongAudio(playerData.currentSong);
+                    const nextAudioConfiguration = resolveMpvSongAudio(playerData.nextSong);
+                    await mpvPlayer.setQueue(
+                        currentSource.url,
+                        safeNextUrl,
+                        shouldPause,
+                        currentAudioConfiguration.loadOptions,
+                        nextAudioConfiguration.loadOptions,
+                    );
+                    publishMpvLoudnessTelemetry(playerData.currentSong, currentAudioConfiguration);
                     hasPopulatedQueueRef.current = true;
                     let seekToAfterInit = -1;
                     if (playerHandoff.pendingLocalSeek > 0 && isMountedRef.current) {
@@ -206,6 +278,7 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
             // Quit mpv on unmount
             mpvPlayer?.quit();
             setMpvInitialized(false);
+            clearMpvLoudnessTelemetry();
             hasPopulatedQueueRef.current = false;
         };
         // Note: volume, speed, preservePitch, and transcode are intentionally not in dependencies.
@@ -216,18 +289,94 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [mpvExtraParameters, mpvProperties, mpvAudioDeviceId, reloadTrigger]);
 
+    useEffect(() => {
+        if (!mpvPlayer || !isInitialized) {
+            return;
+        }
+
+        let isCancelled = false;
+        const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+        const mediaDevices = navigator.mediaDevices;
+
+        const applyPreferredOutput = async () => {
+            let devices: Awaited<ReturnType<typeof mpvPlayer.getAudioDevices>> = [];
+            try {
+                devices = await mpvPlayer.getAudioDevices();
+            } catch (error) {
+                logger.warn('Failed to enumerate MPV audio outputs while restoring selection', {
+                    error: String(error),
+                });
+            }
+
+            if (isCancelled) {
+                return;
+            }
+
+            if (mpvAudioDeviceId && !mpvAudioDeviceLabel) {
+                const selectedDevice = devices.find((device) => device.value === mpvAudioDeviceId);
+                if (selectedDevice?.label) {
+                    setSettings({
+                        playback: { mpvAudioDeviceLabel: selectedDevice.label },
+                    });
+                }
+            }
+
+            const resolvedDeviceId = resolveAudioOutputDeviceId(
+                {
+                    deviceId: mpvAudioDeviceId,
+                    deviceLabel: mpvAudioDeviceLabel,
+                },
+                devices,
+            );
+
+            try {
+                mpvPlayer.setProperties({
+                    'audio-device': resolvedDeviceId?.trim() || 'auto',
+                });
+            } catch (error) {
+                logger.warn('Failed to restore selected MPV audio output', {
+                    error: String(error),
+                    mpvAudioDeviceId,
+                });
+            }
+        };
+
+        const scheduleRetries = () => {
+            for (const timer of retryTimers) {
+                clearTimeout(timer);
+            }
+            retryTimers.clear();
+
+            for (const delay of AUDIO_OUTPUT_RETRY_DELAYS_MS) {
+                const timer = setTimeout(() => {
+                    retryTimers.delete(timer);
+                    void applyPreferredOutput();
+                }, delay);
+                retryTimers.add(timer);
+            }
+        };
+
+        scheduleRetries();
+        mediaDevices?.addEventListener?.('devicechange', scheduleRetries);
+
+        return () => {
+            isCancelled = true;
+            for (const timer of retryTimers) {
+                clearTimeout(timer);
+            }
+            retryTimers.clear();
+            mediaDevices?.removeEventListener?.('devicechange', scheduleRetries);
+        };
+    }, [isInitialized, mpvAudioDeviceId, mpvAudioDeviceLabel, setSettings]);
+
     // Update volume
     useEffect(() => {
         if (!mpvPlayer || !isInitialized) {
             return;
         }
 
-        const vol = volume / 100 || 0;
-        queueMicrotask(() => {
-            setInternalVolume(vol);
-        });
-        mpvPlayer.volume(volume);
-    }, [isInitialized, volume]);
+        setOutputVolume(volume);
+    }, [isInitialized, setOutputVolume, volume]);
 
     // Update mute status
     useEffect(() => {
@@ -279,6 +428,20 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
 
     const hasCurrentSong = !!currentSong?.id;
 
+    // File-local options make automatic next deterministic. Re-assert the
+    // matching current configuration when the renderer advances its queue and
+    // publish exactly what MPV was configured to apply for Signal Path.
+    useEffect(() => {
+        if (!mpvPlayer || !isInitialized || !currentSong || !hasMpvQueueEntry(currentSong)) {
+            clearMpvLoudnessTelemetry();
+            return;
+        }
+
+        const configuration = resolveMpvSongAudio(currentSong);
+        mpvPlayer.setProperties(getMpvTrackAudioProperties(configuration));
+        publishMpvLoudnessTelemetry(currentSong, configuration);
+    }, [currentSong, isInitialized]);
+
     // Set up progress tracking
     useEffect(() => {
         if (progressIntervalRef.current) {
@@ -323,17 +486,82 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
 
     const { mediaAutoNext } = usePlayerActions();
 
+    const scheduleQueueSync = useCallback((sync: () => Promise<void>) => {
+        const queued = queueSyncPromiseRef.current.catch(() => undefined).then(sync);
+        queueSyncPromiseRef.current = queued;
+        return queued;
+    }, []);
+
+    const replaceCurrentMpvQueue = useCallback(() => {
+        const generation = ++queueSyncGenerationRef.current;
+        return scheduleQueueSync(() =>
+            replaceMpvQueue(transcode, () => generation === queueSyncGenerationRef.current),
+        );
+    }, [scheduleQueueSync, transcode]);
+
+    const refreshMpvAudioConfiguration = useCallback(() => {
+        if (!mpvPlayer || !isInitialized) return;
+
+        const playerData = usePlayerStore.getState().getPlayerData();
+        const currentConfiguration = resolveMpvSongAudio(playerData.currentSong);
+        mpvPlayer.setProperties(getMpvTrackAudioProperties(currentConfiguration));
+        publishMpvLoudnessTelemetry(playerData.currentSong, currentConfiguration);
+
+        const expectedCurrentUniqueId = playerData.currentSong?._uniqueId;
+        const expectedNextUniqueId = playerData.nextSong?._uniqueId;
+        const generation = ++queueSyncGenerationRef.current;
+        void scheduleQueueSync(async () => {
+            const nextSource = playerData.nextSong
+                ? await getSongSource(playerData.nextSong, transcode, { skipAutoTranscode: true })
+                : undefined;
+            const latestPlayerData = usePlayerStore.getState().getPlayerData();
+            if (
+                generation !== queueSyncGenerationRef.current ||
+                !isCurrentMpvQueuePair(
+                    expectedCurrentUniqueId,
+                    expectedNextUniqueId,
+                    latestPlayerData.currentSong?._uniqueId,
+                    latestPlayerData.nextSong?._uniqueId,
+                )
+            ) {
+                return;
+            }
+
+            setMpvQueueGains(latestPlayerData.currentSong, latestPlayerData.nextSong, nextSource);
+            const nextConfiguration = resolveMpvSongAudio(latestPlayerData.nextSong);
+            mpvPlayer.setQueueNext(nextSource?.url, nextConfiguration.loadOptions);
+        });
+    }, [isInitialized, scheduleQueueSync, transcode]);
+
+    useEffect(() => {
+        eventEmitter.on(MPV_AUDIO_CONFIGURATION_CHANGED, refreshMpvAudioConfiguration);
+        return () => {
+            eventEmitter.off(MPV_AUDIO_CONFIGURATION_CHANGED, refreshMpvAudioConfiguration);
+        };
+    }, [refreshMpvAudioConfiguration]);
+
     useEffect(() => {
         if (!mpvPlayerListener) {
             return;
         }
 
         const handleOnAutoNext = () => {
+            if (isTransitioning) {
+                return;
+            }
+
             mediaAutoNext();
-            handleMpvAutoNext(transcode);
+            const generation = ++queueSyncGenerationRef.current;
+            void scheduleQueueSync(() =>
+                handleMpvAutoNext(transcode, () => generation === queueSyncGenerationRef.current),
+            );
         };
 
         const handleTrackEnded = () => {
+            if (isTransitioning) {
+                return;
+            }
+
             const { player } = usePlayerStore.getState();
             // mpv often emits `stopped` before this event, which already set STOPPED
             // via mediaStop. Still run mediaAutoNext so end-of-queue seek/reset runs.
@@ -351,51 +579,71 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
             ipc?.removeAllListeners('renderer-player-auto-next');
             ipc?.removeAllListeners('renderer-player-track-ended');
         };
-    }, [mediaAutoNext, onEnded, transcode]);
+    }, [isTransitioning, mediaAutoNext, onEnded, scheduleQueueSync, transcode]);
 
     usePlayerEvents(
         {
             onMediaNext: () => {
-                replaceMpvQueue(transcode);
+                void replaceCurrentMpvQueue();
             },
             onMediaPrev: () => {
-                replaceMpvQueue(transcode);
+                void replaceCurrentMpvQueue();
             },
-            onNextSongInsertion: async (song) => {
+            onNextSongInsertion: (song) => {
                 const radioState = useRadioStore.getState();
 
                 if (radioState.currentStreamUrl) {
                     return;
                 }
 
-                const nextSongUrl = song ? await getSongUrl(song, transcode, true) : undefined;
-                mpvPlayer?.setQueueNext(nextSongUrl);
+                const playerData = usePlayerStore.getState().getPlayerData();
+                const expectedCurrentUniqueId = playerData.currentSong?._uniqueId;
+                const expectedNextUniqueId = song?._uniqueId;
+                const generation = ++queueSyncGenerationRef.current;
+                void scheduleQueueSync(async () => {
+                    const nextSource = song
+                        ? await getSongSource(song, transcode, { skipAutoTranscode: true })
+                        : undefined;
+                    const currentPlayerData = usePlayerStore.getState().getPlayerData();
+
+                    if (
+                        generation !== queueSyncGenerationRef.current ||
+                        !isCurrentMpvQueuePair(
+                            expectedCurrentUniqueId,
+                            expectedNextUniqueId,
+                            currentPlayerData.currentSong?._uniqueId,
+                            currentPlayerData.nextSong?._uniqueId,
+                        )
+                    ) {
+                        return;
+                    }
+
+                    setMpvQueueGains(
+                        currentPlayerData.currentSong,
+                        currentPlayerData.nextSong,
+                        nextSource,
+                    );
+                    const nextConfiguration = resolveMpvSongAudio(currentPlayerData.nextSong);
+                    mpvPlayer?.setQueueNext(nextSource?.url, nextConfiguration.loadOptions);
+                });
             },
             onPlayerPlay: () => {
-                replaceMpvQueue(transcode);
+                void replaceCurrentMpvQueue();
             },
             onQueueCleared: () => {},
             onQueueRestored: () => {
-                replaceMpvQueue(transcode);
+                void replaceCurrentMpvQueue();
             },
         },
-        [transcode],
+        [replaceCurrentMpvQueue, scheduleQueueSync, transcode],
     );
 
     useImperativeHandle<MpvPlayerEngineHandle, MpvPlayerEngineHandle>(playerRef, () => ({
         decreaseVolume(by: number) {
-            const newVol = Math.max(0, internalVolume - by / 100);
-            setInternalVolume(newVol);
-            if (mpvPlayer) {
-                mpvPlayer.volume(newVol * 100);
-            }
+            setOutputVolume(Math.max(0, internalVolume.current - by));
         },
         increaseVolume(by: number) {
-            const newVol = Math.min(1, internalVolume + by / 100);
-            setInternalVolume(newVol);
-            if (mpvPlayer) {
-                mpvPlayer.volume(newVol * 100);
-            }
+            setOutputVolume(Math.min(100, internalVolume.current + by));
         },
         pause() {
             if (mpvPlayer) {
@@ -413,11 +661,10 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
             }
         },
         setVolume(vol: number) {
-            const volDecimal = vol / 100 || 0;
-            setInternalVolume(volDecimal);
-            if (mpvPlayer) {
-                mpvPlayer.volume(vol);
-            }
+            setOutputVolume(vol);
+        },
+        waitForQueueSync() {
+            return queueSyncPromiseRef.current;
         },
     }));
 
@@ -426,27 +673,37 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
 
 MpvPlayerEngine.displayName = 'MpvPlayerEngine';
 
-async function handleMpvAutoNext(transcode: {
-    bitrate?: number | undefined;
-    enabled: boolean;
-    format?: string | undefined;
-}) {
+async function handleMpvAutoNext(
+    transcode: {
+        bitrate?: number | undefined;
+        enabled: boolean;
+        format?: string | undefined;
+    },
+    isCurrent: () => boolean,
+) {
     const storeStatus = usePlayerStore.getState().player?.status;
     if (storeStatus !== PlayerStatus.PLAYING) {
         return;
     }
     const playerData = usePlayerStore.getState().getPlayerData();
-    const nextSongUrl = playerData.nextSong
-        ? await getSongUrl(playerData.nextSong, transcode, true)
+    const nextSource = playerData.nextSong
+        ? await getSongSource(playerData.nextSong, transcode, { skipAutoTranscode: true })
         : undefined;
-    mpvPlayer?.autoNext(nextSongUrl);
+    if (isCurrent()) {
+        setMpvQueueGains(playerData.currentSong, playerData.nextSong, nextSource);
+        const nextConfiguration = resolveMpvSongAudio(playerData.nextSong);
+        mpvPlayer?.autoNext(nextSource?.url, nextConfiguration.loadOptions);
+    }
 }
 
-async function replaceMpvQueue(transcode: {
-    bitrate?: number | undefined;
-    enabled: boolean;
-    format?: string | undefined;
-}) {
+async function replaceMpvQueue(
+    transcode: {
+        bitrate?: number | undefined;
+        enabled: boolean;
+        format?: string | undefined;
+    },
+    isCurrent: () => boolean,
+) {
     // Don't override queue if radio is active
     const radioState = useRadioStore.getState();
 
@@ -455,13 +712,26 @@ async function replaceMpvQueue(transcode: {
     }
 
     const playerData = usePlayerStore.getState().getPlayerData();
-    const currentSongUrl = playerData.currentSong
-        ? await getSongUrl(playerData.currentSong, transcode, true)
-        : undefined;
     const isDifferentNextSong =
         playerData.nextSong && playerData.nextSong.id !== playerData.currentSong?.id;
-    const nextSongUrl = isDifferentNextSong
-        ? await getSongUrl(playerData.nextSong!, transcode, true)
-        : undefined;
-    mpvPlayer?.setQueue(currentSongUrl, nextSongUrl, false);
+    const [currentSource, nextSource] = await Promise.all([
+        playerData.currentSong &&
+            getSongSource(playerData.currentSong, transcode, { skipAutoTranscode: true }),
+        isDifferentNextSong
+            ? getSongSource(playerData.nextSong!, transcode, { skipAutoTranscode: true })
+            : undefined,
+    ]);
+    if (isCurrent()) {
+        setMpvQueueGains(playerData.currentSong, playerData.nextSong, nextSource, currentSource);
+        const currentConfiguration = resolveMpvSongAudio(playerData.currentSong);
+        const nextConfiguration = resolveMpvSongAudio(playerData.nextSong);
+        await mpvPlayer?.setQueue(
+            currentSource?.url,
+            nextSource?.url,
+            false,
+            currentConfiguration.loadOptions,
+            nextConfiguration.loadOptions,
+        );
+        publishMpvLoudnessTelemetry(playerData.currentSong, currentConfiguration);
+    }
 }

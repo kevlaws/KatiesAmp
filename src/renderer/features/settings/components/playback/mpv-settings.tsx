@@ -2,16 +2,16 @@ import isElectron from 'is-electron';
 import { memo, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { buildMpvAudioFilters } from './mpv-audio-filters';
 import { getMpvSetting } from './mpv-properties';
 
 import { eventEmitter } from '/@/renderer/events/event-emitter';
+import { MPV_AUDIO_CONFIGURATION_CHANGED } from '/@/renderer/features/player/audio-player/utils/mpv-track-audio';
 import {
-    getReplayGainMode,
     VOLUME_LEVELING_MODE,
     type VolumeLevelingMode,
 } from '/@/renderer/features/player/audio-player/utils/volume-leveling';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
+import { useVolumeLevelingControls } from '/@/renderer/features/player/hooks/use-volume-leveling-controls';
 import {
     SettingOption,
     SettingsSection,
@@ -39,6 +39,7 @@ export const MpvSettings = memo(() => {
     const { t } = useTranslation();
     const settings = usePlaybackSettings();
     const { setSettings } = useSettingsStoreActions();
+    const { setVenueOutputBoostDB, setVolumeLevelingMode } = useVolumeLevelingControls();
     // const { pause } = usePlayerControls();
     // const { clearQueue } = useQueueControls();
 
@@ -88,30 +89,13 @@ export const MpvSettings = memo(() => {
         const mpvSetting = getMpvSetting(setting, value);
 
         mpvPlayer?.setProperties(mpvSetting);
-    };
 
-    const handleVolumeLevelingMode = (mode: VolumeLevelingMode) => {
-        const replayGainMode = getReplayGainMode(mode);
-
-        setSettings({
-            playback: {
-                mpvProperties: {
-                    replayGainClip: true,
-                    replayGainMode,
-                },
-                volumeLevelingMode: mode,
-            },
-        });
-
-        mpvPlayer?.setProperties({
-            ...getMpvSetting('replayGainMode', replayGainMode),
-            ...getMpvSetting('replayGainClip', true),
-        });
-
-        if (settings.type === PlayerType.LOCAL) {
-            mpvPlayer?.setProperties({
-                af: buildMpvAudioFilters(settings.equalizer, settings.compressor, mode),
-            });
+        if (
+            setting === 'replayGainClip' ||
+            setting === 'replayGainFallbackDB' ||
+            setting === 'replayGainPreampDB'
+        ) {
+            eventEmitter.emit(MPV_AUDIO_CONFIGURATION_CHANGED, {});
         }
     };
 
@@ -288,7 +272,7 @@ export const MpvSettings = memo(() => {
                     aria-label={t('setting.automaticVolumeLeveling')}
                     checked={settings.volumeLevelingMode !== VOLUME_LEVELING_MODE.OFF}
                     onChange={(event) =>
-                        handleVolumeLevelingMode(
+                        setVolumeLevelingMode(
                             event.currentTarget.checked
                                 ? VOLUME_LEVELING_MODE.NATURAL
                                 : VOLUME_LEVELING_MODE.OFF,
@@ -321,7 +305,7 @@ export const MpvSettings = memo(() => {
                     ]}
                     onChange={(value) => {
                         if (value) {
-                            handleVolumeLevelingMode(value as VolumeLevelingMode);
+                            setVolumeLevelingMode(value as VolumeLevelingMode);
                         }
                     }}
                     value={settings.volumeLevelingMode}
@@ -332,6 +316,35 @@ export const MpvSettings = memo(() => {
             }),
             isHidden: settings.volumeLevelingMode === VOLUME_LEVELING_MODE.OFF,
             title: t('setting.volumeLevelingProfile'),
+        },
+        {
+            control: (
+                <Select
+                    aria-label={t('setting.venueOutputBoost')}
+                    data={[
+                        {
+                            label: t('setting.venueOutputBoost', { context: 'option3' }),
+                            value: '3',
+                        },
+                        {
+                            label: t('setting.venueOutputBoost', { context: 'option6' }),
+                            value: '6',
+                        },
+                        {
+                            label: t('setting.venueOutputBoost', { context: 'option12' }),
+                            value: '12',
+                        },
+                    ]}
+                    onChange={(value) => {
+                        if (value) {
+                            setVenueOutputBoostDB(value === '12' ? 12 : value === '6' ? 6 : 3);
+                        }
+                    }}
+                    value={String(settings.venueOutputBoostDB)}
+                />
+            ),
+            description: t('setting.venueOutputBoost', { context: 'description' }),
+            title: t('setting.venueOutputBoost'),
         },
         {
             control: (

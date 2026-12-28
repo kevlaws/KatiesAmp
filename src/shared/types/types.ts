@@ -111,6 +111,7 @@ export enum CrossfadeStyle {
     EXPONENTIAL = 'exponential',
     LINEAR = 'linear',
     S_CURVE = 'sCurve',
+    SMART = 'smart',
 }
 
 export enum FontType {
@@ -302,6 +303,7 @@ export type WebAudio = {
         limiter: DynamicsCompressorNode;
         outputAnalyser: AnalyserNode;
         preampGain: GainNode;
+        venueOutputGain: GainNode;
     };
     gains: GainNode[];
     visualizerInputs?: AudioNode[];

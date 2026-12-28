@@ -17,52 +17,17 @@ const RELEASE_PERSONALITIES = {
             title: 'One for the Road Test',
         },
     ],
-    hotfix: [
-        {
-            intro: 'A small adjustment behind the bar, completed without unplugging the speakers.',
-            title: 'Tiny Fix, Big Tune',
-        },
-        {
-            intro: 'We found the squeak, tightened the correct screw, and put the screwdriver away.',
-            title: 'No More Funny Noises',
-        },
-        {
-            intro: 'A quick tune-up for the jukebox. The music can carry on pretending nothing happened.',
-            title: 'The One Where We Fixed It',
-        },
-    ],
-    major: [
-        {
-            intro: 'The doors are open, the lights are on, and this version has brought its own headline act.',
-            title: 'The Big Gig',
-        },
-        {
-            intro: 'A proper new era for KatiesAmp. Please keep drinks away from the release button.',
-            title: 'New Amp, Who Dis?',
-        },
-        {
-            intro: 'Everything is turned up, including the version number.',
-            title: 'Turn It Up to Eleven',
-        },
-    ],
-    minor: [
-        {
-            intro: 'New tricks are on tap, the queue is behaving, and nobody has tripped over the aux cable.',
-            title: 'Permission to Rock',
-        },
-        {
-            intro: 'A fresh round of improvements has arrived at the bar. This one is on the house.',
-            title: 'Fresh Tunes on Tap',
-        },
-        {
-            intro: 'The jukebox has learned a few new moves and promises not to show off during service.',
-            title: 'Another Round for the Jukebox',
-        },
-    ],
 };
 
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-export const generateReleaseNotes = ({ channel, customIntro = '', customTitle = '', version }) => {
+export const generateReleaseNotes = ({
+    changes = '',
+    channel,
+    customIntro = '',
+    customTitle = '',
+    guidance = '',
+    version,
+}) => {
     const match = VERSION_PATTERN.exec(version);
     if (!match) {
         throw new Error(`Invalid KatiesAmp release version: ${version || '(missing)'}`);
@@ -73,21 +38,43 @@ export const generateReleaseNotes = ({ channel, customIntro = '', customTitle = 
     }
 
     const [, majorValue, minorValue, patchValue, betaValue] = match;
+    if ((channel === 'beta') !== Boolean(betaValue)) {
+        throw new Error('The release version and channel must match.');
+    }
+    const fields = [customTitle, customIntro, changes, guidance].map((s) => s.trim());
+    if (channel === 'release' && fields.some((s) => !s)) {
+        throw new Error(
+            'Stable releases need a headline, introduction, changes and staff guidance.',
+        );
+    }
+    if (/[\r\n]/.test(customTitle) || /^(?:#|(?:KatiesAmp\s+)?v?\d+\.)/i.test(fields[0])) {
+        throw new Error('Supply a one-line headline without a heading marker or version.');
+    }
+    const text = fields.join('\n');
+    const compact = text.toLowerCase().replace(/[^a-z]/g, '');
+    if (
+        /https?:\/\/|\b(?:PR|pull request)\s*#?\d+|^#{1,6}\s|\bKAN-\d+/im.test(text) ||
+        /venuemonitor|jellyfin|pairingfile|downloadhealth|remoteplaylist|venuecontrol/.test(
+            compact,
+        ) ||
+        (channel === 'release' && /\b(?:beta|pre-?release)\b/i.test(text))
+    ) {
+        throw new Error('Use staff-facing release text without internal details or change lists.');
+    }
     const major = Number(majorValue);
     const minor = Number(minorValue);
     const patch = Number(patchValue);
     const beta = Number(betaValue || 0);
-    const personalityType =
-        channel === 'beta' ? 'beta' : patch > 0 ? 'hotfix' : minor > 0 ? 'minor' : 'major';
-    const personalities = RELEASE_PERSONALITIES[personalityType];
+    const personalities = RELEASE_PERSONALITIES.beta;
     const personality = personalities[(major + minor + patch + beta) % personalities.length];
     const subtitle = customTitle.trim() || personality.title;
     const intro = customIntro.trim() || personality.intro;
 
-    return {
-        notes: `## ${subtitle}\n\n${intro}\n\nThe important bits are below, because even a good joke should come with proper release notes.`,
-        title: `KatiesAmp v${version}: ${subtitle}`,
-    };
+    // The player renders the notes body, independently of the GitHub release title.
+    const sections = [`## ${subtitle}`, intro];
+    if (changes.trim()) sections.push('### What’s changed', changes.trim());
+    if (guidance.trim()) sections.push('### What you need to do', guidance.trim());
+    return { notes: sections.join('\n\n'), title: `KatiesAmp v${version} - ${subtitle}` };
 };
 /* eslint-enable @typescript-eslint/explicit-function-return-type */
 
@@ -97,9 +84,11 @@ if (isMain) {
     console.log(
         JSON.stringify(
             generateReleaseNotes({
+                changes: process.env.KATIESAMP_RELEASE_CHANGES,
                 channel: process.env.KATIESAMP_RELEASE_CHANNEL || '',
                 customIntro: process.env.KATIESAMP_RELEASE_INTRO || '',
                 customTitle: process.env.KATIESAMP_RELEASE_TITLE || '',
+                guidance: process.env.KATIESAMP_RELEASE_GUIDANCE,
                 version: process.env.KATIESAMP_RELEASE_VERSION || '',
             }),
         ),

@@ -7,4 +7,12 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
     - 'taglib-wasm@1.5.1'
 overrides:
+    '@types/electron-localshortcut>electron': '$electron'
     'xml2js': '0.5.0'
+    # Only these parent versions restrict patched dependencies. Review on parent upgrades.
+    'app-builder-lib@26.15.7>semver': '7.8.6'
+    'electron-updater@6.8.9>semver': '7.8.6'
+    '@discordjs/rest@2.6.1>undici': '6.29.2'
+    # Build tools only. The patched tar series requires Node 22+ (CI uses Node 24).
+    'app-builder-lib@26.15.7>tar': '^8.0.2'
+    'node-gyp@12.4.0>tar': '^8.0.2'

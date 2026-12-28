@@ -1,4 +1,7 @@
 import type {
+    AutomaticAlbumResult,
+    AutomaticScan,
+    DownloadCheckTrack,
     OfflineAlbum,
     OfflineAlbumSyncRequest,
     OfflineAlbumSyncResult,
@@ -13,6 +16,14 @@ import type {
     OfflineRetryRequest,
     OfflineStorageInfo,
 } from '/@/shared/types/offline';
+import type {
+    CompanionPairingStatus,
+    FadeRecording,
+    FadeRequest,
+    FadeScope,
+    FadeUpdate,
+    JellyfinFadeStatus,
+} from '/@/shared/types/smart-fades';
 
 import { ipcRenderer } from 'electron';
 
@@ -52,8 +63,12 @@ const listAlbums = (): Promise<OfflineAlbum[]> => ipcRenderer.invoke('offline-al
 const remove = (serverId: string, songId: string): Promise<boolean> =>
     ipcRenderer.invoke('offline-remove', serverId, songId);
 
-const resolve = (serverId: string, songId: string): Promise<null | OfflinePlaybackSource> =>
-    ipcRenderer.invoke('offline-resolve', serverId, songId);
+const resolve = (
+    serverId: string,
+    songId: string,
+    readTrackGain = false,
+): Promise<null | OfflinePlaybackSource> =>
+    ipcRenderer.invoke('offline-resolve', serverId, songId, readTrackGain);
 
 const selectStorageDirectory = (): Promise<null | string> =>
     ipcRenderer.invoke('offline-storage-select');
@@ -74,21 +89,43 @@ const syncPlaylist = (request: OfflinePlaylistSyncRequest): Promise<OfflinePlayl
     ipcRenderer.invoke('offline-playlist-sync', request);
 
 export const offline = {
+    automaticAlbum: (
+        scan: AutomaticScan,
+        request: OfflineAlbumSyncRequest,
+    ): Promise<AutomaticAlbumResult> =>
+        ipcRenderer.invoke('offline-automatic-album', scan, request),
+    automaticWindow: (id: string, protectedIds?: string[]): void =>
+        ipcRenderer.send('offline-automatic-window', id, protectedIds),
     cancelDownload,
     clearDownloadHistory,
+    companionFades: Boolean(ipcRenderer.sendSync('smart-fades-enabled')),
     download,
     downloadBatch,
+    fadeRecording: (request: FadeRequest): Promise<FadeRecording | null> =>
+        ipcRenderer.invoke('smart-fade-recording', request),
     getStorageInfo,
+    inspectDownloads: (
+        tracks: DownloadCheckTrack[],
+        verification?: AutomaticScan['verification'],
+    ): Promise<Pick<AutomaticAlbumResult, 'pending' | 'verified'>> =>
+        ipcRenderer.invoke('offline-inspect-downloads', tracks, verification),
+    jellyfinFades: (scope: FadeScope, update?: FadeUpdate): Promise<JellyfinFadeStatus> =>
+        ipcRenderer.invoke('jellyfin-fade-sync', scope, update),
     list,
     listAlbums,
     listDownloadTasks,
     listPlaylists,
     onDownloadProgress,
+    pairCompanion: (code: string, media: string): Promise<CompanionPairingStatus> =>
+        ipcRenderer.invoke('companion-pair-player', code, media),
+    pairingStatus: (): CompanionPairingStatus => ipcRenderer.sendSync('companion-pairing-status'),
     remove,
     removeAlbum,
     removePlaylist,
     resolve,
     retryDownload,
+    reviewCompanion: (code: string): Promise<{ endpoint: string; fingerprint: string }> =>
+        ipcRenderer.invoke('companion-review-code', code),
     selectStorageDirectory,
     setStorageDirectory,
     syncAlbum,

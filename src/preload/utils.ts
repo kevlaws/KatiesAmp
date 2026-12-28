@@ -15,6 +15,9 @@ const openItem = async (path: string) => {
     return ipcRenderer.invoke('open-item', path);
 };
 
+const openResourcePdf = (bytes: Uint8Array, name: string): Promise<boolean> =>
+    ipcRenderer.invoke('open-resource-pdf', bytes, name);
+
 const cancelReadSongMetadata = (): void => {
     ipcRenderer.invoke('cancel-read-song-metadata');
 };
@@ -106,7 +109,14 @@ const download = (url: string) => {
 
 export type AppUpdateState = {
     error?: string;
-    status: 'available' | 'checking' | 'downloaded' | 'error' | 'idle' | 'not-available';
+    status:
+        | 'available'
+        | 'checking'
+        | 'downloaded'
+        | 'error'
+        | 'idle'
+        | 'not-available'
+        | 'scheduled';
     version?: string;
 };
 
@@ -216,6 +226,7 @@ export const utils = {
     openCustomCssFolder,
     openItem,
     openLogsFolder,
+    openResourcePdf,
     playerErrorListener,
     readLocalImage,
     readSongMetadataBatch,

@@ -41,6 +41,9 @@ import {
     UploadPlaylistImageResponse,
 } from '/@/shared/types/domain-types';
 import { ServerFeature } from '/@/shared/types/features-types';
+import { MAX_RESOURCE_PDF_BYTES } from '/@/shared/types/resource-document';
+
+const RESOURCE_LIBRARY_NAME = 'music & dj resources';
 
 // Jellyfin can receive the client's play queue with playback reports, which lets
 // server-side consumers (session UI, prefetch plugins) see the upcoming tracks.
@@ -1079,6 +1082,44 @@ export const JellyfinController: InternalControllerEndpoint = {
 
         return state.actions.getStations(apiClientProps.serverId);
     },
+    getJellyfinFades: async ({ apiClientProps, revision }) => {
+        const server = apiClientProps.server;
+        const serverUrl = getServerUrl(server);
+        if (!server?.credential || !serverUrl) return null;
+        const signal = AbortSignal.timeout(30000);
+        const res = await fetch(serverUrl.replace(/\/$/, '') + '/KatiesAmp/SmartFades', {
+            cache: 'no-store',
+            headers: {
+                Authorization: createAuthHeader().concat(`, Token="${server.credential}"`),
+                ...(revision ? { 'If-None-Match': '"' + revision + '"' } : {}),
+            },
+            redirect: 'error',
+            signal: apiClientProps.signal
+                ? AbortSignal.any([signal, apiClientProps.signal])
+                : signal,
+        });
+        if (res.status === 404) return null;
+        if (res.status === 401 || res.status === 403) return { kind: 'denied' };
+        if (res.status === 304 && revision) return { kind: 'unchanged' };
+        if (
+            res.status !== 200 ||
+            !res.body ||
+            !res.headers.get('content-type')?.includes('application/json')
+        )
+            throw new Error('Smart Fades unavailable');
+        // Bound decompressed bytes, including responses with no Content-Length.
+        let total = 0;
+        const stream = res.body.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+                transform(chunk, controller) {
+                    total += chunk.length;
+                    if (total > 24 * 1024 * 1024) throw new Error('Smart Fades data is too large');
+                    controller.enqueue(chunk);
+                },
+            }),
+        );
+        return { body: await new Response(stream).text(), kind: 'changed' };
+    },
     getLyrics: async (args) => {
         const { apiClientProps, query } = args;
 
@@ -1242,7 +1283,10 @@ export const JellyfinController: InternalControllerEndpoint = {
         });
 
         if (res.status !== 200) {
-            throw new Error('Failed to get playlist song list');
+            // Keep the status for offline maintenance without exposing the request or response body.
+            throw Object.assign(new Error('Failed to get playlist song list'), {
+                httpStatus: res.status,
+            });
         }
 
         return {
@@ -1304,6 +1348,74 @@ export const JellyfinController: InternalControllerEndpoint = {
             totalRecordCount: res.body.Items.length || 0,
         };
     },
+    getResourceDocuments: async ({ apiClientProps }) => {
+        const userId = apiClientProps.server?.userId;
+        if (!userId) return [];
+
+        const client = jfApiClient(apiClientProps);
+        const folders = await client.getMusicFolderList({ params: { userId } });
+        if (folders.status !== 200) throw new Error('Could not list Jellyfin libraries');
+
+        const library = folders.body.Items.find(
+            (folder) =>
+                folder.CollectionType === 'books' &&
+                folder.Name.trim().toLowerCase() === RESOURCE_LIBRARY_NAME,
+        );
+        if (!library) return [];
+
+        const response = await client.getResourceDocuments({
+            params: { userId },
+            query: {
+                Fields: 'Path',
+                IncludeItemTypes: 'Book',
+                ParentId: library.Id,
+                Recursive: true,
+            },
+        });
+        // Access can be revoked between the library and item requests.
+        if (response.status === 401 || response.status === 403 || response.status === 404)
+            return [];
+        if (response.status !== 200) throw new Error('Could not list Jellyfin resource documents');
+
+        return response.body.Items.filter((item) => item.Path?.toLowerCase().endsWith('.pdf'))
+            .map((item) => ({ id: item.Id, name: item.Name }))
+            .sort((a, b) => numericSortCollator.compare(a.name, b.name));
+    },
+    getResourcePdf: async ({ apiClientProps, query }) => {
+        const server = apiClientProps.server;
+        const serverUrl = getServerUrl(server);
+        if (!server?.credential || !serverUrl) throw new Error('Jellyfin login is required');
+
+        const response = await fetch(
+            `${serverUrl}/Items/${encodeURIComponent(query.id)}/Download`,
+            {
+                cache: 'no-store',
+                headers: {
+                    Authorization: createAuthHeader().concat(`, Token="${server.credential}"`),
+                },
+                redirect: 'error',
+                signal: AbortSignal.timeout(30_000),
+            },
+        );
+        if (!response.ok || !response.body) {
+            throw new Error(`Jellyfin resource download failed (HTTP ${response.status})`);
+        }
+
+        let bytesRead = 0;
+        const limitedBody = response.body.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+                transform(chunk, controller) {
+                    bytesRead += chunk.byteLength;
+                    if (bytesRead > MAX_RESOURCE_PDF_BYTES) {
+                        controller.error(new Error('Resource PDF exceeds the size limit'));
+                        return;
+                    }
+                    controller.enqueue(chunk);
+                },
+            }),
+        );
+        return new Uint8Array(await new Response(limitedBody).arrayBuffer());
+    },
     getRoles: async () => [],
     getScanStatus: async (args) => {
         const { apiClientProps } = args;
@@ -1354,6 +1466,7 @@ export const JellyfinController: InternalControllerEndpoint = {
         return {
             features,
             id: apiClientProps.server?.id,
+            name: res.body.ServerName ?? undefined,
             version: res.body.Version,
         };
     },
@@ -1767,7 +1880,10 @@ export const JellyfinController: InternalControllerEndpoint = {
         });
 
         if (res.status !== 200) {
-            throw new Error('Failed to get user info');
+            // Retain Jellyfin's status so a temporary outage preserves the offline login.
+            throw Object.assign(new Error('Failed to get user info'), {
+                response: { status: res.status },
+            });
         }
 
         return {

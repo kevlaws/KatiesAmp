@@ -1,9 +1,17 @@
-import isElectron from 'is-electron';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { eventEmitter } from '/@/renderer/events/event-emitter';
-import { usePlayer } from '/@/renderer/features/player/context/player-context';
+import { useCompanionPairing } from '/@/renderer/features/player/audio-player/hooks/use-companion-pairing';
+import {
+    getAudioOutputPreference,
+    includeUnavailableAudioDevice,
+    resolveAudioOutputDeviceId,
+} from '/@/renderer/features/player/audio-player/utils/audio-output';
+import {
+    VOLUME_LEVELING_MODE,
+    type VolumeLevelingMode,
+} from '/@/renderer/features/player/audio-player/utils/volume-leveling';
+import { useVolumeLevelingControls } from '/@/renderer/features/player/hooks/use-volume-leveling-controls';
 import {
     getDefaultAudioDevice,
     useAudioDevices,
@@ -42,8 +50,6 @@ import { Stack } from '/@/shared/components/stack/stack';
 import { Text } from '/@/shared/components/text/text';
 import { CrossfadeStyle, PlayerStatus, PlayerStyle, PlayerType } from '/@/shared/types/types';
 
-const ipc = isElectron() ? window.api.ipc : null;
-
 export const PlayerConfig = () => {
     const { t } = useTranslation();
     const preservePitch = useSettingsStore((state) => state.playback.preservePitch);
@@ -51,7 +57,13 @@ export const PlayerConfig = () => {
     const showQueueInSidebar = useShowQueueInSidebar();
     const showVisualizerInSidebar = useShowVisualizerInSidebar();
     const combinedLyricsAndVisualizer = useCombinedLyricsAndVisualizer();
-    const { transitionType } = usePlayerProperties();
+    const { crossfadeStyle, transitionType } = usePlayerProperties();
+    const paired = useCompanionPairing();
+    const smartSelected = crossfadeStyle === CrossfadeStyle.SMART;
+    const durationLabel =
+        smartSelected && paired
+            ? t('setting.crossfadeDurationMaximum')
+            : t('setting.crossfadeDuration');
 
     const playbackSettings = usePlaybackSettings();
     const { setSettings } = useSettingsStoreActions();
@@ -68,14 +80,19 @@ export const PlayerConfig = () => {
     const audioOptions = useMemo(
         () => [
             {
-                component: <AudioPlayerTypeConfig />,
-                id: 'audioPlayerType',
-                label: t('setting.audioPlayer'),
-            },
-            {
                 component: <AudioDeviceConfig />,
                 id: 'audioDevice',
                 label: t('setting.audioDevice'),
+            },
+            {
+                component: <VolumeLevelingProfileConfig />,
+                id: 'volumeLevelingProfile',
+                label: t('setting.volumeLevelingProfile'),
+            },
+            {
+                component: <VenueOutputBoostConfig />,
+                id: 'venueOutputBoost',
+                label: t('setting.venueOutputBoost'),
             },
         ],
         [t],
@@ -89,19 +106,20 @@ export const PlayerConfig = () => {
                 label: t('setting.playbackStyle'),
             },
             {
-                component: <CrossfadeStyleConfig />,
+                component: <CrossfadeStyleConfig paired={paired} />,
+                description: smartSelected && !paired ? t('setting.crossfadeWaiting') : undefined,
                 id: 'crossfadeStyle',
                 isHidden: transitionType !== PlayerStyle.CROSSFADE,
                 label: t('setting.crossfadeStyle'),
             },
             {
-                component: <CrossfadeDurationConfig />,
+                component: <CrossfadeDurationConfig key={crossfadeStyle} label={durationLabel} />,
                 id: 'crossfadeDuration',
                 isHidden: transitionType !== PlayerStyle.CROSSFADE,
-                label: t('setting.crossfadeDuration'),
+                label: durationLabel,
             },
         ],
-        [t, transitionType],
+        [crossfadeStyle, durationLabel, paired, smartSelected, t, transitionType],
     );
 
     const playbackOptions = useMemo(
@@ -243,60 +261,71 @@ export const PlayerConfig = () => {
     );
 };
 
-const AudioPlayerTypeConfig = () => {
+const VolumeLevelingProfileConfig = () => {
     const { t } = useTranslation();
-    const status = usePlayerStatus();
     const playbackSettings = usePlaybackSettings();
-    const { setSettings } = useSettingsStoreActions();
-    const { mediaStop } = usePlayer();
-
-    const showRefreshButton = playbackSettings.type === PlayerType.LOCAL;
-
-    const isCasting = playbackSettings.type === PlayerType.DLNA;
+    const { setVolumeLevelingMode } = useVolumeLevelingControls();
+    const isEnabled = playbackSettings.volumeLevelingMode !== VOLUME_LEVELING_MODE.OFF;
 
     return (
-        <Group gap="xs" wrap="nowrap">
-            <Select
-                comboboxProps={{ withinPortal: false }}
-                data={[
-                    {
-                        disabled: !isElectron(),
-                        label: 'MPV',
-                        value: PlayerType.LOCAL,
-                    },
-                    { label: 'Web', value: PlayerType.WEB },
-                    { label: 'Jukebox', value: PlayerType.JUKEBOX },
-                    ...(isCasting
-                        ? [{ disabled: true, label: 'DLNA', value: PlayerType.DLNA }]
-                        : []),
-                ]}
-                defaultValue={playbackSettings.type}
-                disabled={status === PlayerStatus.PLAYING || isCasting}
-                onChange={(e) => {
-                    setSettings({
-                        playback: { ...playbackSettings, type: e as PlayerType },
-                    });
-                    ipc?.send('settings-set', {
-                        property: 'playbackType',
-                        value: e,
-                    });
-                }}
-                variant="filled"
-                width="100%"
-            />
-            {showRefreshButton && (
-                <ActionIcon
-                    icon="refresh"
-                    iconProps={{ size: 'md' }}
-                    onClick={() => {
-                        mediaStop();
-                        eventEmitter.emit('MPV_RELOAD', {});
-                    }}
-                    tooltip={{ label: t('common.reload') }}
-                    variant="transparent"
-                />
-            )}
-        </Group>
+        <Select
+            aria-label={t('setting.volumeLevelingProfile')}
+            comboboxProps={{ withinPortal: false }}
+            data={[
+                {
+                    label: t('setting.volumeLevelingProfile', { context: 'optionNatural' }),
+                    value: VOLUME_LEVELING_MODE.NATURAL,
+                },
+                {
+                    label: t('setting.volumeLevelingProfile', { context: 'optionTavern' }),
+                    value: VOLUME_LEVELING_MODE.TAVERN,
+                },
+            ]}
+            onChange={(value) => {
+                if (value) {
+                    setVolumeLevelingMode(value as VolumeLevelingMode);
+                }
+            }}
+            placeholder={t('setting.volumeLevelingProfile', { context: 'offPlaceholder' })}
+            value={isEnabled ? playbackSettings.volumeLevelingMode : null}
+            variant="filled"
+            width="100%"
+        />
+    );
+};
+
+const VenueOutputBoostConfig = () => {
+    const { t } = useTranslation();
+    const playbackSettings = usePlaybackSettings();
+    const { setVenueOutputBoostDB } = useVolumeLevelingControls();
+
+    return (
+        <Select
+            aria-label={t('setting.venueOutputBoost')}
+            comboboxProps={{ withinPortal: false }}
+            data={[
+                {
+                    label: t('setting.venueOutputBoost', { context: 'option3' }),
+                    value: '3',
+                },
+                {
+                    label: t('setting.venueOutputBoost', { context: 'option6' }),
+                    value: '6',
+                },
+                {
+                    label: t('setting.venueOutputBoost', { context: 'option12' }),
+                    value: '12',
+                },
+            ]}
+            onChange={(value) => {
+                if (value) {
+                    setVenueOutputBoostDB(value === '12' ? 12 : value === '6' ? 6 : 3);
+                }
+            }}
+            value={String(playbackSettings.venueOutputBoostDB)}
+            variant="filled"
+            width="100%"
+        />
     );
 };
 
@@ -311,24 +340,43 @@ const AudioDeviceConfig = () => {
         playbackType === PlayerType.LOCAL
             ? playbackSettings.mpvAudioDeviceId
             : playbackSettings.audioDeviceId;
+    const audioDeviceLabel =
+        playbackType === PlayerType.LOCAL
+            ? playbackSettings.mpvAudioDeviceLabel
+            : playbackSettings.audioDeviceLabel;
+    const audioDeviceOptions = includeUnavailableAudioDevice(audioDevices, {
+        deviceId: audioDeviceId,
+        deviceLabel: audioDeviceLabel,
+    });
+    const resolvedAudioDeviceId = resolveAudioOutputDeviceId(
+        { deviceId: audioDeviceId, deviceLabel: audioDeviceLabel },
+        audioDevices,
+    );
 
     return (
         <Select
             comboboxProps={{ withinPortal: false }}
-            data={audioDevices}
+            data={audioDeviceOptions}
             disabled={status === PlayerStatus.PLAYING}
             key={playbackType}
             onChange={(e) => {
+                const preference = getAudioOutputPreference(e, audioDevices);
                 setSettings({
                     playback: {
                         ...playbackSettings,
                         ...(playbackType === PlayerType.LOCAL
-                            ? { mpvAudioDeviceId: e }
-                            : { audioDeviceId: e }),
+                            ? {
+                                  mpvAudioDeviceId: preference.deviceId,
+                                  mpvAudioDeviceLabel: preference.deviceLabel,
+                              }
+                            : {
+                                  audioDeviceId: preference.deviceId,
+                                  audioDeviceLabel: preference.deviceLabel,
+                              }),
                     },
                 });
             }}
-            value={audioDeviceId ?? getDefaultAudioDevice(audioDevices, playbackType)}
+            value={resolvedAudioDeviceId ?? getDefaultAudioDevice(audioDevices, playbackType)}
             variant="filled"
             width="100%"
         />
@@ -367,22 +415,22 @@ const TransitionTypeConfig = () => {
     );
 };
 
-const CrossfadeStyleConfig = () => {
+const CrossfadeStyleConfig = ({ paired }: { paired: boolean }) => {
+    const { t } = useTranslation();
     const status = usePlayerStatus();
     const playbackSettings = usePlaybackSettings();
     const { crossfadeStyle, transitionType } = usePlayerProperties();
     const { setCrossfadeStyle } = usePlayerActions();
+    const styles = [{ label: 'Equal Power', value: CrossfadeStyle.EQUAL_POWER }];
+    if (paired || crossfadeStyle === CrossfadeStyle.SMART) {
+        styles.push({ label: 'Smart Fades', value: CrossfadeStyle.SMART });
+    }
 
     return (
         <Select
+            aria-label={t('setting.crossfadeStyle')}
             comboboxProps={{ withinPortal: false }}
-            data={[
-                { label: 'Linear', value: CrossfadeStyle.LINEAR },
-                { label: 'Equal Power', value: CrossfadeStyle.EQUAL_POWER },
-                { label: 'S-Curve', value: CrossfadeStyle.S_CURVE },
-                { label: 'Exponential', value: CrossfadeStyle.EXPONENTIAL },
-            ]}
-            defaultValue={crossfadeStyle}
+            data={styles}
             disabled={
                 playbackSettings.type !== PlayerType.WEB ||
                 transitionType !== PlayerStyle.CROSSFADE ||
@@ -393,14 +441,15 @@ const CrossfadeStyleConfig = () => {
                     setCrossfadeStyle(e as CrossfadeStyle);
                 }
             }}
+            placeholder={t('setting.crossfadeSavedStyle')}
+            value={styles.some(({ value }) => value === crossfadeStyle) ? crossfadeStyle : null}
             variant="filled"
             width="100%"
         />
     );
 };
 
-const CrossfadeDurationConfig = () => {
-    const { t } = useTranslation();
+const CrossfadeDurationConfig = ({ label }: { label: string }) => {
     const playbackSettings = usePlaybackSettings();
     const { crossfadeDuration, transitionType } = usePlayerProperties();
     const { setCrossfadeDuration } = usePlayerActions();
@@ -426,7 +475,7 @@ const CrossfadeDurationConfig = () => {
             styles={{
                 root: {},
             }}
-            thumbLabel={t('setting.crossfadeDuration')}
+            thumbLabel={label}
             w="100%"
         />
     );

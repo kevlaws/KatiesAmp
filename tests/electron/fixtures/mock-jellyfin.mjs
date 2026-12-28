@@ -33,6 +33,21 @@ const makeWave = (durationSeconds = 12, amplitude = 4_000, frequency = 220) => {
     return buffer;
 };
 
+const makeMp3 = (durationSeconds = 12) => {
+    const sampleRate = 44_100;
+    const samplesPerFrame = 1_152;
+    const frameLength = 417;
+    const frameCount = Math.ceil((durationSeconds * sampleRate) / samplesPerFrame);
+    const frameHeader = Buffer.from([0xff, 0xfb, 0x90, 0x64]);
+    const buffer = Buffer.alloc(frameCount * frameLength);
+
+    for (let index = 0; index < frameCount; index += 1) {
+        frameHeader.copy(buffer, index * frameLength);
+    }
+
+    return buffer;
+};
+
 const createSong = (index, albumId = 'album-1') => ({
     Album: 'Automation Album',
     AlbumArtist: 'Automation Artist',
@@ -166,14 +181,14 @@ const writeAudio = async (response, audio, delayMs) => {
     response.end();
 };
 
-const sendAudio = async (request, response, audio, delayMs = 0) => {
+const sendAudio = async (request, response, audio, delayMs = 0, contentType = 'audio/wav') => {
     const range = request.headers.range;
     if (!range) {
         response.writeHead(200, {
             'Accept-Ranges': 'bytes',
             'Access-Control-Allow-Origin': '*',
             'Content-Length': audio.length,
-            'Content-Type': 'audio/wav',
+            'Content-Type': contentType,
         });
         await writeAudio(response, audio, delayMs);
         return;
@@ -188,17 +203,33 @@ const sendAudio = async (request, response, audio, delayMs = 0) => {
         'Access-Control-Allow-Origin': '*',
         'Content-Length': chunk.length,
         'Content-Range': `bytes ${start}-${end}/${audio.length}`,
-        'Content-Type': 'audio/wav',
+        'Content-Type': contentType,
     });
     await writeAudio(response, chunk, delayMs);
+};
+
+const interruptAudioResponse = (response, audio, contentType) => {
+    response.writeHead(200, {
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Content-Length': audio.length,
+        'Content-Type': contentType,
+    });
+    response.flushHeaders();
+    response.write(audio.subarray(0, Math.max(1, Math.floor(audio.length / 3))));
+    setImmediate(() => response.destroy());
 };
 
 export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
     const state = {
         audioDelayMs: 0,
         available: true,
+        cacheDownloads: false,
+        corruptDownloadIds: new Set(),
         deniedItemIds: new Set(),
         failedDownloadIds: new Set(),
+        interruptedDownloadIds: new Set(),
+        isAdmin: true,
         library: createLibrary(songCount),
         musicFolders: [
             {
@@ -207,7 +238,10 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
             },
         ],
         requests: [],
+        resourceLibrary: null,
         unexpectedRequests: [],
+        unsupportedDownloadIds: new Set(),
+        username: 'Admin',
     };
     state.playlistSongIds = state.library.songs.map((song) => song.Id);
     const audioFixtures = [
@@ -218,10 +252,15 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
     const audioBySongId = new Map(
         state.library.songs.map((song, index) => [song.Id, audioFixtures[Math.min(index, 2)]]),
     );
+    const audioContentTypeBySongId = new Map(
+        state.library.songs.map((song) => [song.Id, 'audio/wav']),
+    );
 
     const server = http.createServer(async (request, response) => {
         const url = new URL(request.url || '/', 'http://127.0.0.1');
-        const pathname = url.pathname.toLowerCase();
+        const pathname = url.pathname
+            .toLowerCase()
+            .replace('/users/' + (state.fadeUserId || 'test-user'), '/users/test-user');
         state.requests.push({
             method: request.method,
             pathname: url.pathname,
@@ -243,9 +282,18 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
             return;
         }
 
+        if (request.method === 'GET' && pathname === '/katiesamp/smartfades') {
+            state.fadeHeaders = {
+                authenticated: request.headers.authorization?.includes('automation-access-token'),
+                etag: request.headers['if-none-match'],
+            };
+            if (state.fadeUnavailable) return sendJson(response, 503, {});
+            if (!state.fadeResponse) return sendJson(response, 404, {});
+            return sendJson(response, 200, state.fadeResponse);
+        }
         if (request.method === 'POST' && pathname === '/users/authenticatebyname') {
             const body = await readJson(request);
-            if (body.Username !== 'Admin' || body.Pw !== 'password') {
+            if (body.Username !== state.username || body.Pw !== 'password') {
                 sendJson(response, 401, { error: 'Invalid username or password' });
                 return;
             }
@@ -255,9 +303,9 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
                 ServerId: 'mock-server',
                 SessionInfo: { Id: 'mock-session' },
                 User: {
-                    Id: 'test-user',
-                    Name: 'Admin',
-                    Policy: { IsAdministrator: true },
+                    Id: state.fadeUserId || 'test-user',
+                    Name: state.username,
+                    Policy: { IsAdministrator: state.isAdmin },
                 },
             });
             return;
@@ -268,7 +316,7 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
                 Id: 'mock-server',
                 OperatingSystem: 'Automation',
                 ProductName: 'Jellyfin Server',
-                ServerName: 'KATIESMUSICSERVER',
+                ServerName: 'KATIESMEDIASERVER',
                 StartupWizardCompleted: true,
                 Version: '10.10.7',
             });
@@ -278,7 +326,7 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
         if (request.method === 'GET' && pathname === '/system/info') {
             sendJson(response, 200, {
                 Id: 'mock-server',
-                ServerName: 'KATIESMUSICSERVER',
+                ServerName: 'KATIESMEDIASERVER',
                 Version: '10.10.7',
             });
             return;
@@ -286,9 +334,9 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
 
         if (request.method === 'GET' && pathname === '/users/test-user') {
             sendJson(response, 200, {
-                Id: 'test-user',
-                Name: 'Admin',
-                Policy: { IsAdministrator: true },
+                Id: state.fadeUserId || 'test-user',
+                Name: state.username,
+                Policy: { IsAdministrator: state.isAdmin },
             });
             return;
         }
@@ -299,7 +347,15 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
             const searchTerm = getQuery(url, 'SearchTerm')?.toLowerCase();
             let items;
 
-            if (itemTypes?.includes('MusicAlbum')) items = [state.library.album];
+            if (itemTypes === 'Book') {
+                const resourceLibrary = state.resourceLibrary;
+                items =
+                    resourceLibrary && resourceLibrary.id === getQuery(url, 'ParentId')
+                        ? resourceLibrary.documents
+                              .filter((item) => !state.deniedItemIds.has(item.Id))
+                              .map(({ Id, Name, Path }) => ({ Id, Name, Path }))
+                        : [];
+            } else if (itemTypes?.includes('MusicAlbum')) items = [state.library.album];
             else if (itemTypes?.includes('Audio')) items = state.library.songs;
             else if (itemTypes?.includes('Playlist')) items = [state.library.playlist];
             else {
@@ -310,6 +366,15 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
                     Name: folder.name,
                     Type: 'CollectionFolder',
                 }));
+                if (state.resourceLibrary) {
+                    items.push({
+                        CollectionType: 'books',
+                        Id: state.resourceLibrary.id,
+                        IsFolder: true,
+                        Name: state.resourceLibrary.name,
+                        Type: 'CollectionFolder',
+                    });
+                }
             }
 
             if (searchTerm) {
@@ -431,6 +496,28 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
             return;
         }
 
+        const resourceDownload =
+            request.method === 'GET' && pathname.match(/^\/items\/([^/]+)\/download$/);
+        const resourceItem =
+            resourceDownload &&
+            state.resourceLibrary?.documents.find((item) => item.Id === resourceDownload[1]);
+        if (resourceItem?.bytes) {
+            if (
+                !request.headers.authorization?.includes('Token="automation-access-token"') ||
+                state.deniedItemIds.has(resourceItem.Id)
+            ) {
+                sendJson(response, 403, { error: 'Resource download not permitted' });
+                return;
+            }
+            response.writeHead(200, {
+                'Access-Control-Allow-Origin': '*',
+                'Content-Length': resourceItem.bytes.length,
+                'Content-Type': 'application/pdf',
+            });
+            response.end(resourceItem.bytes);
+            return;
+        }
+
         if (
             request.method === 'GET' &&
             (pathname.includes('/audio/') || pathname.includes('/items/')) &&
@@ -450,12 +537,24 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
                 sendJson(response, 503, { error: `Forced download failure for ${songId}` });
                 return;
             }
-            await sendAudio(
-                request,
-                response,
-                audioBySongId.get(songId) || audioBySongId.values().next().value,
-                state.audioDelayMs,
-            );
+            const audio = audioBySongId.get(songId) || audioBySongId.values().next().value;
+            const contentType = audioContentTypeBySongId.get(songId) || 'audio/wav';
+            if (pathname.endsWith('/download') && state.interruptedDownloadIds.has(songId)) {
+                state.interruptedDownloadIds.delete(songId);
+                interruptAudioResponse(response, audio, contentType);
+                return;
+            }
+            let responseAudio = audio;
+            if (pathname.endsWith('/download') && state.corruptDownloadIds.has(songId)) {
+                responseAudio = Buffer.alloc(audio.length, 0xa5);
+            } else if (pathname.endsWith('/download') && state.unsupportedDownloadIds.has(songId)) {
+                responseAudio = Buffer.alloc(audio.length);
+                Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0, 0, 0]).copy(responseAudio);
+            }
+            if (state.cacheDownloads && pathname.endsWith('/download')) {
+                response.setHeader('Cache-Control', 'private, max-age=86400');
+            }
+            await sendAudio(request, response, responseAudio, state.audioDelayMs, contentType);
             return;
         }
 
@@ -515,11 +614,43 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
         setAvailable: (available) => {
             state.available = available;
         },
+        setCorruptDownloadIds: (ids) => {
+            state.corruptDownloadIds = new Set(ids);
+        },
         setDeniedItemIds: (ids) => {
             state.deniedItemIds = new Set(ids);
         },
         setFailedDownloadIds: (ids) => {
             state.failedDownloadIds = new Set(ids);
+        },
+        setInterruptedDownloadIds: (ids) => {
+            state.interruptedDownloadIds = new Set(ids);
+        },
+        setMp3AudioIds: (ids, trackGain) => {
+            for (const id of ids) {
+                const song = state.library.songs.find((item) => item.Id === id);
+                if (!song) throw new Error(`Unknown mock song ${id}`);
+
+                let audio = makeMp3(12);
+                if (trackGain !== undefined) {
+                    const text = Buffer.from(`\0REPLAYGAIN_TRACK_GAIN\0${trackGain} dB`);
+                    const header = Buffer.from('ID3\x03\0\0\0\0\0\0TXXX\0\0\0\0\0\0', 'latin1');
+                    header[9] = text.length + 10; // Short ID3v2.3 tag (single syncsafe byte).
+                    header.writeUInt32BE(text.length, 14);
+                    audio = Buffer.concat([header, text, audio]);
+                }
+                audioBySongId.set(id, audio);
+                audioContentTypeBySongId.set(id, 'audio/mpeg');
+                song.Container = 'mp3';
+                song.MediaSources[0].Bitrate = 128_000;
+                song.MediaSources[0].Container = 'mp3';
+                song.MediaSources[0].MediaStreams[0].BitRate = 128_000;
+                song.MediaSources[0].MediaStreams[0].Channels = 2;
+                song.MediaSources[0].MediaStreams[0].Codec = 'mp3';
+                song.MediaSources[0].MediaStreams[0].SampleRate = 44_100;
+                song.MediaSources[0].Path = `C:\\MockMusic\\${song.Name}.mp3`;
+                song.MediaSources[0].Size = audio.length;
+            }
         },
         setMusicFolders: (folders) => {
             state.musicFolders = folders;
@@ -527,6 +658,18 @@ export const startMockJellyfin = async ({ songCount = 6 } = {}) => {
         setPlaylistSongIds: (ids) => {
             state.playlistSongIds = [...ids];
             state.library.playlist.ChildCount = ids.length;
+        },
+        setSongDuration: (id, durationSeconds, frequency) => {
+            const song = state.library.songs.find((item) => item.Id === id);
+            if (!song) throw new Error(`Unknown mock song ${id}`);
+
+            const audio = makeWave(durationSeconds, 4000, frequency);
+            audioBySongId.set(id, audio);
+            song.RunTimeTicks = durationSeconds * TICKS_PER_SECOND;
+            song.MediaSources[0].Size = audio.length;
+        },
+        setUnsupportedDownloadIds: (ids) => {
+            state.unsupportedDownloadIds = new Set(ids);
         },
         state,
         updateSong: (id, changes) => {

@@ -12,6 +12,16 @@
     backdrop-filter: blur(16px);
 }
 
+.container:has(> button) {
+    gap: var(--theme-spacing-md);
+    padding-right: var(--theme-spacing-md);
+    container-type: inline-size;
+}
+
+.search-wrapper:has(+ button) {
+    margin-inline-start: clamp(0px, 100cqw - 700px, 80px);
+}
+
 .search-wrapper {
     position: relative;
     width: min(100%, 520px);

@@ -26,15 +26,18 @@ import path, { join } from 'path';
 import { Readable } from 'stream';
 
 import packageJson from '../../package.json';
-import { resolveOfflineSource } from './features/core/offline';
+import { offlineBusy, resolveOfflineSource } from './features/core/offline';
 import { disableMediaKeys, enableMediaKeys } from './features/core/player/media-keys';
 import { shutdownServer } from './features/core/remote';
-import { store } from './features/core/settings';
+import { store, verifyAdminPassword } from './features/core/settings';
 import { canHandleVisualizerDisplayMedia } from './features/core/visualizer';
 import log, { autoUpdaterLogInterface } from './logger';
 import MenuBuilder, { MenuPlaybackState } from './menu';
 import './features';
+import { createMorningUpdates } from './morning-updates';
 import { hotkeyToElectronAccelerator } from './utils';
+import { hasPlayerPairing, importVenuePairing, pollVenueMonitor } from './venue-control';
+import { perUserInstall, prepareWindowsUpdate } from './windows-update';
 
 import { disableAutoUpdates, isLinux, isMacOS, isWindows } from '/@/main/env';
 import {
@@ -46,7 +49,14 @@ import { PlayerRepeat, PlayerStatus, PlayerType, TitleTheme } from '/@/shared/ty
 
 type AppUpdateState = {
     error?: string;
-    status: 'available' | 'checking' | 'downloaded' | 'error' | 'idle' | 'not-available';
+    status:
+        | 'available'
+        | 'checking'
+        | 'downloaded'
+        | 'error'
+        | 'idle'
+        | 'not-available'
+        | 'scheduled';
     version?: string;
 };
 
@@ -141,7 +151,7 @@ function configureAndGetUpdater(): UpdaterInstance {
     log.info('Effective update channel:', effectiveChannel);
 
     autoUpdater.logger = autoUpdaterLogInterface;
-    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.autoInstallOnAppQuit = !managedWindowsPlayer();
     autoUpdater.autoRunAppAfterInstall = true;
 
     if (effectiveChannel === 'beta') {
@@ -196,6 +206,66 @@ if (isLinux() && !process.argv.some((a) => a.startsWith('--password-store='))) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+
+const managedWindowsPlayer = () => isWindows() && !venueControlEnabled && hasPlayerPairing();
+const morningUpdates = createMorningUpdates({
+    attempted: (id) => store.get('last_scheduled_update') === id,
+    block: () => {
+        if (disableAutoUpdates() || store.get('disable_auto_updates') === true) return 'disabled';
+        if (store.get('release_channel') === 'beta') return 'channel';
+        if (!perUserInstall(process.execPath, process.env.LOCALAPPDATA)) return 'permissions';
+        return undefined;
+    },
+    busy: () => {
+        if (
+            !mainWindow ||
+            mainWindow.isDestroyed() ||
+            offlineBusy() ||
+            forceQuit ||
+            ['available', 'checking', 'downloaded'].includes(appUpdateState.status)
+        )
+            return 'downloads';
+        if (
+            mainWindow.webContents.isCurrentlyAudible() ||
+            currentPlaybackStatus === PlayerStatus.PLAYING
+        )
+            return 'playback';
+        return undefined;
+    },
+    markAttempt: (id) => store.set('last_scheduled_update', id),
+    now: () => new Date(),
+    prepare: prepareWindowsUpdate,
+    version: app.getVersion(),
+});
+// Only beta builds support remote player controls beyond playlist switching.
+const venueControlEnabled = /^\d+\.\d+\.\d+-beta\.\d+$/.test(app.getVersion());
+ipcMain.on('venue-control-available', (event) => {
+    event.returnValue = venueControlEnabled;
+});
+function venueWindow(event: Electron.IpcMainInvokeEvent) {
+    if (
+        !mainWindow ||
+        event.sender !== mainWindow.webContents ||
+        event.senderFrame !== event.sender.mainFrame
+    ) {
+        throw new Error('Unexpected playlist control sender');
+    }
+    return mainWindow;
+}
+ipcMain.handle('venue-control-poll', (event, input) => {
+    venueWindow(event);
+    const managed = isWindows() && app.isPackaged && !venueControlEnabled;
+    return pollVenueMonitor(input, venueControlEnabled, managed ? morningUpdates : undefined);
+});
+ipcMain.handle('venue-import-pairing', async (event, identity) => {
+    const result = await importVenuePairing(venueWindow(event), identity);
+    if (result === 'paired' && managedWindowsPlayer()) {
+        autoUpdater.autoInstallOnAppQuit = false;
+        morningUpdates.clear();
+    }
+    return result;
+});
+
 let tray: null | Tray = null;
 let exitFromTray = false;
 let forceQuit = false;
@@ -363,6 +433,30 @@ const createWinThumbarButtons = () => {
     }
 };
 
+const requestQuit = () => {
+    if (isWindows()) {
+        showMainWindow();
+        mainWindow?.webContents.send('renderer-quit-request', true);
+        return;
+    }
+    exitFromTray = true;
+    app.quit();
+};
+
+ipcMain.handle('window-confirm-quit', (event, password: unknown) => {
+    if (
+        !isWindows() ||
+        event.sender !== mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        !verifyAdminPassword(password)
+    ) {
+        return false;
+    }
+    shutdownServer();
+    app.quit();
+    return true;
+});
+
 const createTray = () => {
     let trayIcon: Electron.NativeImage | string;
 
@@ -417,17 +511,14 @@ const createTray = () => {
             label: 'Open main window',
         },
         {
-            click: () => {
-                exitFromTray = true;
-                app.quit();
-            },
+            click: requestQuit,
             label: 'Quit',
         },
     ]);
 
     if (!isMacOS()) {
         tray.on('click', () => {
-            if (store.get('window_minimize_to_tray') && mainWindow?.isVisible()) {
+            if (!isWindows() && store.get('window_minimize_to_tray') && mainWindow?.isVisible()) {
                 hideMainWindowToTray();
             } else {
                 showMainWindow();
@@ -534,7 +625,7 @@ async function createWindow(first = true): Promise<void> {
     });
 
     ipcMain.on('window-minimize', () => {
-        if (store.get('window_minimize_to_tray') === true) {
+        if (!isWindows() && store.get('window_minimize_to_tray') === true) {
             log.info('Main window minimized to tray');
             hideMainWindowToTray();
         } else {
@@ -547,6 +638,7 @@ async function createWindow(first = true): Promise<void> {
     });
 
     ipcMain.on('window-quit', () => {
+        if (isWindows()) return requestQuit();
         log.info('App quitting', { reason: 'window-quit' });
         shutdownServer();
         mainWindow?.close();
@@ -558,6 +650,7 @@ async function createWindow(first = true): Promise<void> {
     });
 
     ipcMain.handle('app-check-for-updates', async () => {
+        if (morningUpdates.report().id) return { status: 'scheduled' } satisfies AppUpdateState;
         const initialState = getAppUpdateState();
         if (initialState.status === 'checking' || initialState.status === 'downloaded') {
             return initialState;
@@ -652,6 +745,10 @@ async function createWindow(first = true): Promise<void> {
 
             mainWindow.show();
             createWinThumbarButtons();
+        } else if (isWindows()) {
+            mainWindow.showInactive();
+            mainWindow.minimize();
+            createWinThumbarButtons();
         }
 
         log.info('Main window created', { startMinimized: startWindowMinimized && first });
@@ -711,6 +808,16 @@ async function createWindow(first = true): Promise<void> {
             store.set('fullscreen', mainWindow.isFullScreen());
         }
 
+        // Only intercept the player window. Both approved installers call app.quit(),
+        // which sets forceQuit before this event, even with a password prompt open.
+        if (isWindows()) {
+            if (!forceQuit) {
+                event.preventDefault();
+                mainWindow?.minimize();
+            }
+            return;
+        }
+
         if (!exitFromTray && store.get('window_exit_to_tray')) {
             event.preventDefault();
             log.info('Main window hidden to tray');
@@ -724,7 +831,9 @@ async function createWindow(first = true): Promise<void> {
     });
 
     mainWindow.on('minimize', () => {
-        if (store.get('window_minimize_to_tray') === true) {
+        if (isWindows()) {
+            mainWindow?.webContents.send('renderer-quit-request', false);
+        } else if (store.get('window_minimize_to_tray') === true) {
             log.info('Main window minimized to tray');
             setImmediate(() => {
                 hideMainWindowToTray();
@@ -733,6 +842,11 @@ async function createWindow(first = true): Promise<void> {
     });
 
     if (isWindows()) {
+        // Windows sign-out and shutdown can bypass before-quit. A cancelled
+        // query-session-end must never leave the player unlocked.
+        mainWindow.on('session-end', () => {
+            forceQuit = true;
+        });
         app.setAppUserModelId('com.kevlaws.katiesamp');
     }
 
@@ -775,7 +889,11 @@ async function createWindow(first = true): Promise<void> {
             });
     });
 
-    if (!disableAutoUpdates() && store.get('disable_auto_updates') !== true) {
+    if (
+        !managedWindowsPlayer() &&
+        !disableAutoUpdates() &&
+        store.get('disable_auto_updates') !== true
+    ) {
         new AppUpdater();
     }
 

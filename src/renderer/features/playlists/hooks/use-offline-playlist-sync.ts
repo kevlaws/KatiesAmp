@@ -5,14 +5,22 @@ import isElectron from 'is-electron';
 import { useEffect } from 'react';
 
 import { api } from '/@/renderer/api';
+import { refreshOfflineDownloads } from '/@/renderer/features/offline/offline-download.store';
+import {
+    createOfflinePlaylistBackoff,
+    getPlaylistLookupStatus,
+} from '/@/renderer/features/offline/utils/offline-playlist-backoff';
+import { createOfflineSyncScheduler } from '/@/renderer/features/offline/utils/offline-sync-scheduler';
 import { getAlbumSongsById } from '/@/renderer/features/player/utils';
-import { usePlayerStoreBase } from '/@/renderer/store/player.store';
+import { subscribePlayerStatus, usePlayerStoreBase } from '/@/renderer/store/player.store';
 import { logger } from '/@/renderer/utils/logger';
 import { LibraryItem, PlaylistSongListResponse, Song } from '/@/shared/types/domain-types';
+import { PlayerStatus } from '/@/shared/types/types';
 
 const syncing = new Set<string>();
+const OFFLINE_SYNC_COOLDOWN_MS = 60 * 1000;
 
-const syncTracks = async (playlist: OfflinePlaylist, songs: Song[]) => {
+const syncTracks = async (playlist: OfflinePlaylist, songs: Song[], refreshSnapshot = false) => {
     const key = `playlist:${playlist.serverId}:${playlist.id}`;
     if (syncing.has(key)) return;
     syncing.add(key);
@@ -45,10 +53,11 @@ const syncTracks = async (playlist: OfflinePlaylist, songs: Song[]) => {
         }
     } finally {
         syncing.delete(key);
+        if (refreshSnapshot) await refreshOfflineDownloads();
     }
 };
 
-const syncAlbumTracks = async (album: OfflineAlbum, queryClient: QueryClient, songs: Song[]) => {
+const syncAlbumTracks = async (album: OfflineAlbum, songs: Song[]) => {
     const key = `album:${album.serverId}:${album.id}`;
     if (syncing.has(key)) return;
     syncing.add(key);
@@ -81,7 +90,6 @@ const syncAlbumTracks = async (album: OfflineAlbum, queryClient: QueryClient, so
         }
     } finally {
         syncing.delete(key);
-        void queryClient.invalidateQueries({ queryKey: [album.serverId, 'offline-status'] });
     }
 };
 
@@ -97,9 +105,13 @@ export const syncManagedOfflinePlaylist = async (serverId: string, playlistId: s
             apiClientProps: { serverId },
             query: { id: playlistId },
         });
-        await syncTracks(playlist, response.items);
+        await syncTracks(playlist, response.items, true);
     } catch (error) {
-        logger.warn('Offline playlist synchronization failed', { error, playlistId, serverId });
+        logger.warn('Offline playlist synchronization failed', {
+            playlistId,
+            serverId,
+            status: getPlaylistLookupStatus(error),
+        });
     }
 };
 
@@ -107,50 +119,105 @@ export const useOfflinePlaylistSync = (
     enabled: boolean,
     queryClient: QueryClient,
     serverId: string,
+    userId: null | string | undefined,
 ) => {
     useEffect(() => {
         if (!enabled || !isElectron() || !serverId) return;
 
+        const backoff = createOfflinePlaylistBackoff();
+        const controller = new AbortController();
+        const { signal } = controller;
+
         const syncAll = async () => {
-            const [albums, playlists] = await Promise.all([
-                window.api.offline.listAlbums(),
-                window.api.offline.listPlaylists(),
-            ]);
-            for (const playlist of playlists) {
-                if (playlist.serverId !== serverId) continue;
-                try {
-                    const response = await api.controller.getPlaylistSongList({
-                        apiClientProps: { serverId },
-                        query: { id: playlist.id },
-                    });
-                    await syncTracks(playlist, response.items);
-                } catch (error) {
-                    logger.warn('Offline playlist synchronization failed', {
-                        error,
-                        playlistId: playlist.id,
-                        serverId,
-                    });
+            let attempted = false;
+            let refreshNeeded = false;
+            try {
+                const [albums, playlists] = await Promise.all([
+                    window.api.offline.listAlbums(),
+                    window.api.offline.listPlaylists(),
+                ]);
+                for (const playlist of playlists) {
+                    if (signal.aborted) break;
+                    if (playlist.serverId !== serverId) continue;
+                    // Keep the scheduler's normal cooldown even if every saved ID is waiting.
+                    attempted = true;
+                    if (backoff.isDeferred(playlist.id)) continue;
+                    let response: PlaylistSongListResponse;
+                    try {
+                        response = await api.controller.getPlaylistSongList({
+                            apiClientProps: { serverId, signal },
+                            query: { id: playlist.id },
+                        });
+                    } catch (error) {
+                        if (signal.aborted) break;
+                        const status = getPlaylistLookupStatus(error);
+                        const retryHours = backoff.defer(playlist.id, status);
+                        const details = { playlistId: playlist.id, serverId, status };
+                        if (retryHours) {
+                            logger.info('Offline playlist unavailable, delaying retry', {
+                                ...details,
+                                retryHours,
+                            });
+                        } else {
+                            logger.warn('Offline playlist lookup failed', details);
+                        }
+                        continue;
+                    }
+                    if (signal.aborted) break;
+                    backoff.clear(playlist.id);
+                    refreshNeeded = true;
+                    try {
+                        await syncTracks(playlist, response.items);
+                    } catch (error) {
+                        logger.warn('Offline playlist synchronization failed', {
+                            error,
+                            playlistId: playlist.id,
+                            serverId,
+                        });
+                    }
+                }
+                for (const album of albums) {
+                    if (signal.aborted) break;
+                    if (album.serverId !== serverId || album.automatic) continue;
+                    attempted = true;
+                    refreshNeeded = true;
+                    try {
+                        const response = await getAlbumSongsById({
+                            forceRefresh: true,
+                            id: [album.id],
+                            queryClient,
+                            serverId,
+                        });
+                        if (!signal.aborted) await syncAlbumTracks(album, response.items);
+                    } catch (error) {
+                        logger.warn('Offline album synchronization failed', {
+                            albumId: album.id,
+                            error,
+                            serverId,
+                        });
+                    }
+                }
+            } finally {
+                if (refreshNeeded && !signal.aborted) {
+                    await Promise.all([
+                        refreshOfflineDownloads(),
+                        queryClient.invalidateQueries({
+                            queryKey: [serverId, 'offline-status'],
+                        }),
+                    ]);
                 }
             }
-            for (const album of albums) {
-                if (album.serverId !== serverId) continue;
-                try {
-                    const response = await getAlbumSongsById({
-                        forceRefresh: true,
-                        id: [album.id],
-                        queryClient,
-                        serverId,
-                    });
-                    await syncAlbumTracks(album, queryClient, response.items);
-                } catch (error) {
-                    logger.warn('Offline album synchronization failed', {
-                        albumId: album.id,
-                        error,
-                        serverId,
-                    });
-                }
-            }
+            return attempted;
         };
+
+        const scheduler = createOfflineSyncScheduler({
+            cooldownMs: OFFLINE_SYNC_COOLDOWN_MS,
+            isPlaying: () => usePlayerStoreBase.getState().player.status === PlayerStatus.PLAYING,
+            onError: (error) => {
+                logger.warn('Offline maintenance synchronization failed', { error, serverId });
+            },
+            runSync: syncAll,
+        });
 
         const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
             const key = event.query.queryKey;
@@ -166,7 +233,10 @@ export const useOfflinePlaylistSync = (
             }
 
             const response = event.query.state.data as PlaylistSongListResponse | undefined;
-            if (!response?.items) return;
+            if (!response?.items || response.error || event.action.manual) return;
+
+            // A fresh song list for this exact ID confirms that access has returned.
+            backoff.clear(key[3]);
 
             window.api.offline
                 .listPlaylists()
@@ -175,7 +245,11 @@ export const useOfflinePlaylistSync = (
                         (playlist) => playlist.serverId === serverId && playlist.id === key[3],
                     ),
                 )
-                .then((playlist) => playlist && syncTracks(playlist, response.items))
+                .then((playlist) =>
+                    playlist && !signal.aborted
+                        ? syncTracks(playlist, response.items, true)
+                        : undefined,
+                )
                 .catch((error) =>
                     logger.warn('Offline playlist synchronization failed', {
                         error,
@@ -185,17 +259,26 @@ export const useOfflinePlaylistSync = (
                 );
         });
 
-        const handleSync = () => void syncAll();
+        const handleSync = () => void scheduler.request();
+        const handleOnline = () => void scheduler.request({ immediate: true });
+        const unsubscribePlayerStatus = subscribePlayerStatus(({ status }, previous) => {
+            if (previous.status === PlayerStatus.PLAYING && status !== PlayerStatus.PLAYING) {
+                scheduler.notifyPlaybackChanged();
+            }
+        });
         window.addEventListener('focus', handleSync);
-        window.addEventListener('online', handleSync);
+        window.addEventListener('online', handleOnline);
         const interval = window.setInterval(handleSync, 15 * 60 * 1000);
-        void syncAll();
+        void scheduler.request({ immediate: true });
 
         return () => {
+            controller.abort();
+            scheduler.dispose();
             window.clearInterval(interval);
             unsubscribe();
+            unsubscribePlayerStatus();
             window.removeEventListener('focus', handleSync);
-            window.removeEventListener('online', handleSync);
+            window.removeEventListener('online', handleOnline);
         };
-    }, [enabled, queryClient, serverId]);
+    }, [enabled, queryClient, serverId, userId]);
 };

@@ -1,4 +1,7 @@
 import type {
+    AutomaticAlbumResult,
+    AutomaticScan,
+    DownloadCheckTrack,
     OfflineAlbum,
     OfflineAlbumSyncRequest,
     OfflineAlbumSyncResult,
@@ -13,14 +16,32 @@ import type {
     OfflineRetryRequest,
     OfflineStorageInfo,
 } from '/@/shared/types/offline';
+import type { FadeRequest } from '/@/shared/types/smart-fades';
 
 import { app, BrowserWindow, dialog, ipcMain, net } from 'electron';
+import {
+    CouldNotDetermineFileTypeError,
+    parseFile,
+    UnsupportedFileTypeError,
+} from 'music-metadata';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { isDeepStrictEqual } from 'node:util';
+
+import { parseCompanionPairing } from './companion-transport';
+import {
+    expectedAudioHash,
+    fileDigest,
+    fileStamp,
+    pairCompanion,
+    pairingStatus,
+    resolveFade,
+    syncJellyfinFades,
+} from './smart-fades';
 
 import { store } from '/@/main/features/core/settings';
 import log from '/@/main/logger';
@@ -48,14 +69,28 @@ type OfflineManifestV2 = {
 
 const EMPTY_MANIFEST: OfflineManifest = { albums: {}, entries: {}, playlists: {}, version: 3 };
 const OFFLINE_DIRECTORY_SETTING = 'offline_download_directory';
-const activeJobs = new Map<string, { cancelled: boolean; controllers: Set<AbortController> }>();
+const activeJobs = new Map<
+    string,
+    { cancelled: boolean; controllers: Set<AbortController>; scanId?: string }
+>();
 const downloadTasks = new Map<string, OfflineDownloadTask>();
 const lastTaskEmit = new Map<string, number>();
+const trackDownloadLocks = new Map<string, Promise<void>>();
 let activeDownloadCount = 0;
 let downloadTaskUpdate = Promise.resolve();
 const downloadWaiters: Array<() => void> = [];
 let tasksLoaded: null | Promise<void> = null;
 let manifestUpdate = Promise.resolve();
+let pendingWrites = 0;
+function trackWrite<T>(operation: Promise<T>): Promise<T> {
+    pendingWrites++;
+    return operation.finally(() => {
+        pendingWrites--;
+    });
+}
+
+export const offlineBusy = () =>
+    Boolean(activeScan || activeJobs.size || activeDownloadCount || pendingWrites);
 
 const renameWithRetry = async (source: string, destination: string) => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -128,7 +163,7 @@ const persistDownloadTasks = () => {
     const handledOperation = operation.catch((error) => {
         log.warn('Failed to persist offline download history', error);
     });
-    downloadTaskUpdate = handledOperation;
+    downloadTaskUpdate = trackWrite(handledOperation);
     return handledOperation;
 };
 
@@ -177,6 +212,7 @@ const createTask = async (
     item: OfflineBatchDownloadRequest['item'],
     tracks: OfflineDownloadRequest[],
     silent = false,
+    automatic = false,
 ): Promise<OfflineDownloadTask> => {
     await ensureTasksLoaded();
     const finishedTasks = [...downloadTasks.values()]
@@ -194,6 +230,7 @@ const createTask = async (
 
     const now = new Date().toISOString();
     const task: OfflineDownloadTask = {
+        automatic,
         bytesDownloaded: 0,
         bytesTotal: tracks.reduce((total, track) => total + Math.max(0, track.song.size || 0), 0),
         completed: 0,
@@ -229,6 +266,25 @@ const acquireDownloadSlot = async () => {
     };
 };
 
+const acquireTrackDownloadLock = async (key: string) => {
+    const previous = trackDownloadLocks.get(key) ?? Promise.resolve();
+    let releaseCurrent!: () => void;
+    const current = new Promise<void>((resolve) => {
+        releaseCurrent = resolve;
+    });
+    const queued = previous.then(() => current);
+    trackDownloadLocks.set(key, queued);
+    await previous;
+
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        releaseCurrent();
+        if (trackDownloadLocks.get(key) === queued) trackDownloadLocks.delete(key);
+    };
+};
+
 const getDefaultOfflineRoot = () => path.join(app.getPath('userData'), 'offline');
 const getManifestPath = () => path.join(getDefaultOfflineRoot(), 'manifest.json');
 const getOfflineRoot = () => {
@@ -242,7 +298,7 @@ const getAlbumKey = (serverId: string, albumId: string) => `${serverId}:${albumI
 const getPlaylistKey = (serverId: string, playlistId: string) => `${serverId}:${playlistId}`;
 const hashPart = (value: string) => createHash('sha256').update(value).digest('hex');
 
-const getFingerprint = (song: OfflineDownloadRequest['song']) =>
+const getFingerprint = (song: DownloadCheckTrack) =>
     JSON.stringify([
         song.updatedAt,
         song.size,
@@ -252,6 +308,32 @@ const getFingerprint = (song: OfflineDownloadRequest['song']) =>
         song.container,
         song.sampleRate,
     ]);
+
+const getPositiveFileSize = (value: null | number | string | undefined) => {
+    const size = typeof value === 'string' ? Number(value) : value;
+    return typeof size === 'number' && Number.isSafeInteger(size) && size > 0 ? size : null;
+};
+
+const AUDIO_CONTAINERS_WITH_METADATA_VALIDATION = new Set([
+    'aac',
+    'aif',
+    'aiff',
+    'ape',
+    'asf',
+    'dff',
+    'dsf',
+    'flac',
+    'm4a',
+    'mp3',
+    'mp4',
+    'mpc',
+    'ogg',
+    'opus',
+    'wav',
+    'webm',
+    'wma',
+    'wv',
+]);
 
 const resolveEntryPath = (fileName: string, directory = getOfflineRoot()) => {
     const root = path.resolve(directory);
@@ -263,6 +345,104 @@ const resolveEntryPath = (fileName: string, directory = getOfflineRoot()) => {
         !path.isAbsolute(relativePath)
         ? filePath
         : null;
+};
+
+const resolveValidEntryFile = async (entry: OfflineEntry, directory = getOfflineRoot()) => {
+    const filePath = resolveEntryPath(entry.fileName, directory);
+    if (!filePath) return null;
+
+    try {
+        const fileStat = await fs.stat(filePath);
+        if (!fileStat.isFile() || fileStat.size <= 0) return null;
+
+        const recordedSize = getPositiveFileSize(entry.size);
+        if (recordedSize !== null && fileStat.size !== recordedSize) return null;
+
+        const sourceSize = getPositiveFileSize(entry.song.size);
+        if (sourceSize !== null && fileStat.size !== sourceSize) return null;
+
+        return { filePath, size: fileStat.size };
+    } catch {
+        return null;
+    }
+};
+
+const assertCompleteDownload = async (
+    temporaryPath: string,
+    request: OfflineDownloadRequest,
+    response: Response,
+) => {
+    const fileStat = await fs.stat(temporaryPath);
+    if (!fileStat.isFile() || fileStat.size <= 0) {
+        throw new Error(`Offline download is empty for ${request.song.name}`);
+    }
+
+    const responseSize = getPositiveFileSize(response.headers.get('content-length'));
+    if (responseSize !== null && fileStat.size !== responseSize) {
+        throw new Error(
+            `Offline download size mismatch for ${request.song.name}: expected ${responseSize} bytes, received ${fileStat.size}`,
+        );
+    }
+
+    const sourceSize = getPositiveFileSize(request.song.size);
+    if (sourceSize !== null && fileStat.size !== sourceSize) {
+        throw new Error(
+            `Offline download size mismatch for ${request.song.name}: expected ${sourceSize} bytes, received ${fileStat.size}`,
+        );
+    }
+
+    return fileStat;
+};
+
+const assertPlayableDownload = async (temporaryPath: string, request: OfflineDownloadRequest) => {
+    let metadata;
+    try {
+        metadata = await parseFile(temporaryPath, { duration: true, skipCovers: true });
+    } catch (error) {
+        const container = request.song.container?.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const requiresMetadataValidation = AUDIO_CONTAINERS_WITH_METADATA_VALIDATION.has(
+            container || '',
+        );
+        const metadataUnavailable =
+            !requiresMetadataValidation &&
+            (error instanceof UnsupportedFileTypeError ||
+                error instanceof CouldNotDetermineFileTypeError);
+        if (metadataUnavailable) {
+            log.warn('Skipping offline audio metadata validation for an unsupported format', {
+                container,
+                serverId: request.song._serverId,
+                songId: request.song.id,
+            });
+            return;
+        }
+
+        throw new Error(`Offline download audio validation failed for ${request.song.name}`, {
+            cause: error,
+        });
+    }
+
+    if (metadata.format.hasAudio === false) {
+        throw new Error(`Offline download contains no audio for ${request.song.name}`);
+    }
+
+    const actualDuration = metadata.format.duration;
+    const expectedDuration =
+        typeof request.song.duration === 'number' && request.song.duration > 0
+            ? request.song.duration / 1000
+            : null;
+    if (
+        expectedDuration !== null &&
+        typeof actualDuration === 'number' &&
+        Number.isFinite(actualDuration) &&
+        actualDuration > 0
+    ) {
+        const allowedShortfall = Math.max(2, expectedDuration * 0.05);
+        if (actualDuration + allowedShortfall < expectedDuration) {
+            throw new Error(
+                `Offline download duration mismatch for ${request.song.name}: expected about ${expectedDuration.toFixed(1)} seconds, received ${actualDuration.toFixed(1)}`,
+            );
+        }
+    }
 };
 
 const getStorageInfo = (): OfflineStorageInfo => {
@@ -430,7 +610,7 @@ const migrateStorage = async (directory: null | string): Promise<OfflineStorageI
 };
 
 const setStorageDirectory = (directory: null | string): Promise<OfflineStorageInfo> => {
-    const operation = manifestUpdate.then(() => migrateStorage(directory));
+    const operation = trackWrite(manifestUpdate.then(() => migrateStorage(directory)));
     manifestUpdate = operation.then(
         () => undefined,
         () => undefined,
@@ -439,12 +619,23 @@ const setStorageDirectory = (directory: null | string): Promise<OfflineStorageIn
 };
 
 const updateManifest = <T>(update: (manifest: OfflineManifest) => Promise<T> | T): Promise<T> => {
-    const operation = manifestUpdate.then(async () => {
-        const manifest = await readManifest();
-        const result = await update(manifest);
-        await writeManifest(manifest);
-        return result;
-    });
+    const operation = trackWrite(
+        manifestUpdate.then(async () => {
+            const manifest = await readManifest();
+            const result = await update(manifest);
+            await writeManifest(manifest);
+            return result;
+        }),
+    );
+    manifestUpdate = operation.then(
+        () => undefined,
+        () => undefined,
+    );
+    return operation;
+};
+
+const readManifestSnapshot = (): Promise<OfflineManifest> => {
+    const operation = manifestUpdate.then(() => readManifest());
     manifestUpdate = operation.then(
         () => undefined,
         () => undefined,
@@ -455,50 +646,122 @@ const updateManifest = <T>(update: (manifest: OfflineManifest) => Promise<T> | T
 export const resolveOfflineSource = async (
     serverId: string,
     songId: string,
+    readTrackGain = false,
 ): Promise<null | OfflinePlaybackSource> => {
     const manifest = await readManifest();
     const entry = manifest.entries[getEntryKey(serverId, songId)];
     if (!entry) return null;
 
-    const filePath = resolveEntryPath(entry.fileName);
-    if (!filePath) return null;
-    try {
-        await fs.access(filePath);
-    } catch {
-        return null;
-    }
+    const validFile = await resolveValidEntryFile(entry);
+    if (!validFile) return null;
 
     const url = new URL('feishin-offline://media');
     url.searchParams.set('serverId', serverId);
     url.searchParams.set('songId', songId);
 
-    return { filePath, url: url.toString() };
+    let trackGainDB: number | undefined;
+    if (readTrackGain) {
+        try {
+            const { common } = await parseFile(validFile.filePath, { skipCovers: true });
+            if (Number.isFinite(common.replaygain_track_gain?.dB)) {
+                trackGainDB = common.replaygain_track_gain?.dB;
+            }
+        } catch {
+            // An unreadable tag still allows playback with the catalogue gain.
+        }
+    }
+    return { filePath: validFile.filePath, trackGainDB, url: url.toString() };
 };
+
+type AlbumCheck = {
+    expected: Map<string, string>;
+    scan: AutomaticScan;
+    verified: Map<string, NonNullable<OfflineEntry['verified']>>;
+};
+type Ownership = { albumId?: string; check?: AlbumCheck; manual?: boolean; playlistId?: string };
+
+let activeScan: undefined | { id: string; protectedIds: Set<string> };
+function assertWindow(check?: AlbumCheck, replacing?: string) {
+    if (!check) return;
+    if (activeScan?.id !== check.scan.id || Date.now() >= check.scan.endsAt)
+        throw new Error('Download window ended');
+    if (replacing && activeScan.protectedIds.has(replacing))
+        throw new Error('Replacement deferred during playback');
+}
 
 const download = async (
     request: OfflineDownloadRequest,
-    ownership: { albumId?: string; manual?: boolean; playlistId?: string } = { manual: true },
+    ownership: Ownership = { manual: true },
     onBytes?: (bytes: number) => void,
     signal?: AbortSignal,
 ): Promise<OfflineEntry> => {
+    const entryKey = getEntryKey(request.song._serverId, request.song.id);
     const serverDirectory = hashPart(request.song._serverId);
-    const relativeFileName = path.join(
-        serverDirectory,
-        `${hashPart(request.song.id)}.${getExtension(request)}`,
-    );
-    const destinationPath = path.join(getOfflineRoot(), relativeFileName);
-    const temporaryPath = `${destinationPath}.part`;
-
-    await fs.mkdir(path.dirname(destinationPath), { recursive: true });
+    const expected = ownership.check?.expected.get(request.song.id);
+    const directory = path.join(getOfflineRoot(), serverDirectory);
+    const temporaryPath = path.join(directory, `${randomUUID()}.part`);
+    let staged: string | undefined;
+    const releaseTrack = await acquireTrackDownloadLock(entryKey);
 
     try {
-        const response = await net.fetch(request.url, { signal });
+        signal?.throwIfAborted();
+        const manifest = await readManifestSnapshot();
+        const reusableEntry = manifest.entries[entryKey];
+        if (reusableEntry?.fingerprint === getFingerprint(request.song)) {
+            const reusableFile = await resolveValidEntryFile(reusableEntry);
+
+            if (
+                reusableFile &&
+                (!expected ||
+                    (await fileDigest(reusableFile.filePath, reusableEntry.verified)).hash ===
+                        expected)
+            ) {
+                const entry = await updateManifest(
+                    async (nextManifest): Promise<null | OfflineEntry> => {
+                        const existing = nextManifest.entries[entryKey];
+                        if (existing?.fingerprint !== getFingerprint(request.song)) return null;
+                        if (!(await resolveValidEntryFile(existing))) return null;
+
+                        const albumIds = new Set(existing.albumIds);
+                        if (ownership.albumId) albumIds.add(ownership.albumId);
+                        const playlistIds = new Set(existing.playlistIds);
+                        if (ownership.playlistId) playlistIds.add(ownership.playlistId);
+
+                        const nextEntry: OfflineEntry = {
+                            ...existing,
+                            albumIds: [...albumIds],
+                            manual: Boolean(ownership.manual || existing.manual),
+                            playlistIds: [...playlistIds],
+                            song: { ...request.song, imageUrl: null },
+                        };
+                        nextManifest.entries[entryKey] = nextEntry;
+                        return nextEntry;
+                    },
+                );
+                if (entry) return entry;
+            }
+        }
+
+        const replacing = reusableEntry && request.song.id;
+        assertWindow(ownership.check, replacing);
+        // Install alongside the current file. Keep the old path until the manifest commits.
+        const suffix = reusableEntry ? '-' + randomUUID() : '';
+        const relativeFileName = path.join(
+            serverDirectory,
+            `${hashPart(request.song.id)}${suffix}.${getExtension(request)}`,
+        );
+        const destinationPath = path.join(getOfflineRoot(), relativeFileName);
+        await fs.mkdir(directory, { recursive: true });
+        // Servers can replace the audio at a stable URL between library syncs.
+        const response = await net.fetch(request.url, { cache: 'no-store', signal });
         if (!response.ok || !response.body) {
             throw new Error(`Download failed with HTTP ${response.status}`);
         }
 
+        const checksum = expected ? createHash('sha256') : undefined;
         const progress = new Transform({
             transform(chunk: Buffer, _encoding, callback) {
+                checksum?.update(chunk);
                 onBytes?.(chunk.length);
                 callback(null, chunk);
             },
@@ -509,17 +772,22 @@ const download = async (
             createWriteStream(temporaryPath),
             { signal },
         );
-        await fs.rm(destinationPath, { force: true });
-        await fs.rename(temporaryPath, destinationPath);
+        const stat = await assertCompleteDownload(temporaryPath, request, response);
+        if (checksum && checksum.digest('hex') !== expected)
+            throw new Error('Replacement failed audio verification');
+        await assertPlayableDownload(temporaryPath, request);
+        signal?.throwIfAborted();
+        assertWindow(ownership.check, replacing);
+        await replaceFile(temporaryPath, destinationPath);
+        staged = destinationPath;
+        const verified = expected
+            ? { hash: expected, stamp: await fileStamp(destinationPath) }
+            : undefined;
 
-        const stat = await fs.stat(destinationPath);
         const entry = await updateManifest(async (manifest): Promise<OfflineEntry> => {
-            const key = getEntryKey(request.song._serverId, request.song.id);
-            const existing = manifest.entries[key];
-            if (existing && existing.fileName !== relativeFileName) {
-                const previousPath = resolveEntryPath(existing.fileName);
-                if (previousPath) await fs.rm(previousPath, { force: true });
-            }
+            signal?.throwIfAborted();
+            assertWindow(ownership.check, replacing);
+            const existing = manifest.entries[entryKey];
             const albumIds = new Set(existing?.albumIds ?? []);
             if (ownership.albumId) albumIds.add(ownership.albumId);
             const playlistIds = new Set(existing?.playlistIds ?? []);
@@ -534,13 +802,22 @@ const download = async (
                 playlistIds: [...playlistIds],
                 size: stat.size,
                 song: { ...request.song, imageUrl: null },
+                verified,
             };
-            manifest.entries[key] = nextEntry;
+            manifest.entries[entryKey] = nextEntry;
             return nextEntry;
         });
+        staged = undefined;
+        if (reusableEntry) {
+            const old = resolveEntryPath(reusableEntry.fileName);
+            if (old && old !== destinationPath)
+                await fs
+                    .rm(old, { force: true })
+                    .catch((error) => log.warn('Previous offline file still in use', { error }));
+        }
         return entry;
     } catch (error) {
-        await fs.rm(temporaryPath, { force: true });
+        await fs.rm(staged ?? temporaryPath, { force: true });
         if (!signal?.aborted) {
             log.error('Failed to download track for offline playback', {
                 error,
@@ -549,13 +826,15 @@ const download = async (
             });
         }
         throw error;
+    } finally {
+        releaseTrack();
     }
 };
 
 const runDownloads = async (
     task: OfflineDownloadTask,
     tracks: OfflineDownloadRequest[],
-    ownership: { albumId?: string; manual?: boolean; playlistId?: string },
+    ownership: Ownership,
 ): Promise<OfflineEntry[]> => {
     const entries: OfflineEntry[] = [];
     const job = activeJobs.get(task.id);
@@ -693,16 +972,6 @@ const remove = async (serverId: string, songId: string): Promise<boolean> => {
         const filePath = resolveEntryPath(entry.fileName);
         if (filePath) await fs.rm(filePath, { force: true });
         delete manifest.entries[key];
-        for (const playlist of Object.values(manifest.playlists)) {
-            if (playlist.serverId === serverId) {
-                playlist.songIds = playlist.songIds.filter((id) => id !== songId);
-            }
-        }
-        for (const album of Object.values(manifest.albums)) {
-            if (album.serverId === serverId) {
-                album.songIds = album.songIds.filter((id) => id !== songId);
-            }
-        }
         return true;
     });
 };
@@ -718,7 +987,6 @@ const removeCollection = async (
                 ? getAlbumKey(serverId, collectionId)
                 : getPlaylistKey(serverId, collectionId);
         const collections = type === 'album' ? manifest.albums : manifest.playlists;
-        if (!collections[key]) return 0;
 
         let removed = 0;
         for (const [entryKey, entry] of Object.entries(manifest.entries)) {
@@ -750,13 +1018,117 @@ const removeAlbum = (serverId: string, albumId: string) =>
 const removePlaylist = (serverId: string, playlistId: string) =>
     removeCollection(serverId, playlistId, 'playlist');
 
+const mergeSongIdsInServerOrder = (serverSongIds: string[], preservedSongIds: string[]) => {
+    const mergedSongIds = new Set(serverSongIds);
+    for (const songId of preservedSongIds) mergedSongIds.add(songId);
+    return [...mergedSongIds];
+};
+
 const syncCollection = async (
     type: 'album' | 'playlist',
-    collection: { id: string; name: string; serverId: string },
+    collection: { automatic?: boolean; id: string; name: string; serverId: string },
     requestedTracks: OfflineDownloadRequest[],
     silent = false,
+    preserveExisting = false,
+    check?: AlbumCheck,
 ) => {
+    const requestedTrackCount = requestedTracks.length;
     const tracks = [...new Map(requestedTracks.map((track) => [track.song.id, track])).values()];
+    const songIds = tracks.map((track) => track.song.id);
+    const manifest = await readManifestSnapshot();
+    const collectionKey =
+        type === 'album'
+            ? getAlbumKey(collection.serverId, collection.id)
+            : getPlaylistKey(collection.serverId, collection.id);
+    const collections = type === 'album' ? manifest.albums : manifest.playlists;
+    const existingCollection = collections[collectionKey];
+    const automatic =
+        type === 'album'
+            ? (collection.automatic ?? (existingCollection as OfflineAlbum | undefined)?.automatic)
+            : undefined;
+    const existingTrackCount =
+        type === 'playlist'
+            ? ((existingCollection as OfflinePlaylist | undefined)?.trackCount ??
+              existingCollection?.songIds.length ??
+              0)
+            : undefined;
+    const expectedTrackCount =
+        type === 'playlist'
+            ? preserveExisting
+                ? Math.max(existingTrackCount ?? 0, requestedTrackCount)
+                : requestedTrackCount
+            : undefined;
+    const expectedSongIds = preserveExisting
+        ? mergeSongIdsInServerOrder(songIds, existingCollection?.songIds ?? [])
+        : songIds;
+    if (
+        type === 'album' &&
+        collection.automatic === true &&
+        tracks.length === 0 &&
+        !existingCollection
+    ) {
+        throw new Error(`Automatic album scan returned no tracks for ${collection.name}`);
+    }
+    // Read one recording at a time on the first scan. Subsequent scans only stat unchanged files.
+    const trackStates: {
+        changed: boolean;
+        metadataMatches: boolean;
+        owned: boolean;
+        track: OfflineDownloadRequest;
+    }[] = [];
+    for (const track of tracks) {
+        assertWindow(check);
+        const { song } = track;
+        const entry = manifest.entries[getEntryKey(collection.serverId, song.id)];
+        const validFile = entry ? await resolveValidEntryFile(entry) : null;
+        const expected = check?.expected.get(song.id);
+        const verified =
+            expected && validFile && entry
+                ? await fileDigest(validFile.filePath, entry.verified)
+                : undefined;
+        if (verified && verified.hash === expected) check?.verified.set(song.id, verified);
+        trackStates.push({
+            changed:
+                !entry ||
+                !validFile ||
+                entry.fingerprint !== getFingerprint(song) ||
+                verified?.hash !== expected,
+            metadataMatches:
+                Boolean(entry) &&
+                (!verified || isDeepStrictEqual(verified, entry?.verified)) &&
+                isDeepStrictEqual(entry?.song, { ...song, imageUrl: null }),
+            owned: Boolean(
+                entry &&
+                (type === 'album'
+                    ? entry.albumIds.includes(collection.id)
+                    : entry.playlistIds.includes(collection.id)),
+            ),
+            track,
+        });
+    }
+    assertWindow(check);
+    const collectionMatches =
+        existingCollection?.id === collection.id &&
+        existingCollection.name === collection.name &&
+        existingCollection.serverId === collection.serverId &&
+        (type !== 'album' || (existingCollection as OfflineAlbum).automatic === automatic) &&
+        (type !== 'playlist' ||
+            (existingCollection as OfflinePlaylist).trackCount === expectedTrackCount) &&
+        isDeepStrictEqual(existingCollection.songIds, expectedSongIds);
+
+    if (
+        collectionMatches &&
+        trackStates.every((state) => !state.changed && state.metadataMatches && state.owned)
+    ) {
+        return {
+            collection: existingCollection,
+            downloaded: 0,
+            removed: 0,
+            removedSongIds: [],
+            unchanged: tracks.length,
+        };
+    }
+
     const task = await createTask(
         {
             ids: [collection.id],
@@ -766,27 +1138,13 @@ const syncCollection = async (
         },
         tracks,
         silent,
+        type === 'album' && collection.automatic === true,
     );
 
     try {
-        const manifest = await readManifest();
-        const trackStates = await Promise.all(
-            tracks.map(async (track) => {
-                const entry = manifest.entries[getEntryKey(collection.serverId, track.song.id)];
-                const filePath = entry && resolveEntryPath(entry.fileName);
-                const fileExists = filePath
-                    ? await fs
-                          .access(filePath)
-                          .then(() => true)
-                          .catch(() => false)
-                    : false;
-                return {
-                    changed:
-                        !entry || !fileExists || entry.fingerprint !== getFingerprint(track.song),
-                    track,
-                };
-            }),
-        );
+        const job = activeJobs.get(task.id);
+        if (job && check) job.scanId = check.scan.id;
+        assertWindow(check);
         const changedTracks = trackStates.filter((item) => item.changed).map((item) => item.track);
         const unchangedTracks = trackStates
             .filter((item) => !item.changed)
@@ -803,6 +1161,14 @@ const syncCollection = async (
                     } else {
                         entry.playlistIds = [...new Set([collection.id, ...entry.playlistIds])];
                     }
+                    const verified = check?.verified.get(track.song.id);
+                    if (
+                        verified &&
+                        entry.fileName ===
+                            manifest.entries[getEntryKey(collection.serverId, track.song.id)]
+                                ?.fileName
+                    )
+                        entry.verified = verified;
                     entry.song = { ...track.song, imageUrl: null };
                 }
             });
@@ -817,13 +1183,13 @@ const syncCollection = async (
 
         const downloadedEntries = await runDownloads(task, changedTracks, {
             albumId: type === 'album' ? collection.id : undefined,
+            check,
             manual: false,
             playlistId: type === 'playlist' ? collection.id : undefined,
         });
         if (task.state === 'cancelled') throw new Error('Download cancelled');
         if (task.state === 'error') throw new Error(task.error || 'Download failed');
 
-        const songIds = tracks.map((track) => track.song.id);
         let removed = 0;
         let removedSongIds: string[] = [];
         const syncedCollection = await updateManifest(async (nextManifest) => {
@@ -832,10 +1198,20 @@ const syncCollection = async (
                     ? getAlbumKey(collection.serverId, collection.id)
                     : getPlaylistKey(collection.serverId, collection.id);
             const collections = type === 'album' ? nextManifest.albums : nextManifest.playlists;
-            const previousSongIds = new Set(collections[key]?.songIds ?? []);
+            const preservedSongIds = collections[key]?.songIds ?? [];
+            const preservedTrackCount =
+                type === 'playlist'
+                    ? ((collections[key] as OfflinePlaylist | undefined)?.trackCount ??
+                      preservedSongIds.length)
+                    : undefined;
+            const previousSongIds = new Set(preservedSongIds);
             const currentSongIds = new Set(songIds);
-            removedSongIds = [...previousSongIds].filter((songId) => !currentSongIds.has(songId));
+            removedSongIds = preserveExisting
+                ? []
+                : [...previousSongIds].filter((songId) => !currentSongIds.has(songId));
 
+            assertWindow(check);
+            for (const songId of removedSongIds) assertWindow(check, songId);
             for (const songId of removedSongIds) {
                 const entryKey = getEntryKey(collection.serverId, songId);
                 const entry = nextManifest.entries[entryKey];
@@ -860,7 +1236,17 @@ const syncCollection = async (
 
             const nextCollection = {
                 ...collection,
-                songIds,
+                ...(type === 'album' && automatic !== undefined ? { automatic } : {}),
+                ...(type === 'playlist'
+                    ? {
+                          trackCount: preserveExisting
+                              ? Math.max(preservedTrackCount ?? 0, requestedTrackCount)
+                              : requestedTrackCount,
+                      }
+                    : {}),
+                songIds: preserveExisting
+                    ? mergeSongIdsInServerOrder(songIds, preservedSongIds)
+                    : songIds,
                 syncedAt: new Date().toISOString(),
             };
             collections[key] = nextCollection;
@@ -892,7 +1278,13 @@ const syncCollection = async (
 };
 
 const syncAlbum = async (request: OfflineAlbumSyncRequest): Promise<OfflineAlbumSyncResult> => {
-    const result = await syncCollection('album', request.album, request.tracks, request.silent);
+    const result = await syncCollection(
+        'album',
+        request.album,
+        request.tracks,
+        request.silent,
+        request.preserveExisting,
+    );
     return { ...result, album: result.collection as OfflineAlbum };
 };
 
@@ -904,9 +1296,117 @@ const syncPlaylist = async (
         request.playlist,
         request.tracks,
         request.silent,
+        request.preserveExisting,
     );
     return { ...result, playlist: result.collection as OfflinePlaylist };
 };
+
+// Startup only reads the index and file attributes. Leave hashing and repairs to the window.
+ipcMain.handle(
+    'offline-inspect-downloads',
+    async (_event, tracks: DownloadCheckTrack[], verification?: AutomaticScan['verification']) => {
+        const { entries } = await readManifest();
+        const directory = getOfflineRoot();
+        const pending: string[] = [];
+        const verified: string[] = [];
+        for (const song of tracks) {
+            if (activeScan) throw new Error('Scheduled download check started');
+            const entry = entries[getEntryKey(song._serverId, song.id)];
+            const file = entry && (await resolveValidEntryFile(entry, directory));
+            if (!file || entry.fingerprint !== getFingerprint(song)) {
+                pending.push(song.id);
+                continue;
+            }
+            if (!verification || !entry.verified) continue;
+            const expected = expectedAudioHash(verification.scope, verification.revision, song);
+            if (!expected || entry.verified.stamp !== (await fileStamp(file.filePath))) continue;
+            if (entry.verified.hash === expected) verified.push(song.id);
+            else pending.push(song.id);
+        }
+        return { pending, verified };
+    },
+);
+
+ipcMain.on('offline-automatic-window', (_event, id: string, protectedIds?: string[]) => {
+    if (protectedIds) {
+        activeScan = { id, protectedIds: new Set(protectedIds) };
+    } else if (activeScan?.id === id) {
+        activeScan = undefined;
+        for (const [taskId, job] of activeJobs) if (job.scanId === id) void cancelDownload(taskId);
+    }
+});
+
+ipcMain.handle(
+    'offline-automatic-album',
+    async (
+        _event,
+        scan: AutomaticScan,
+        request: OfflineAlbumSyncRequest,
+    ): Promise<AutomaticAlbumResult> => {
+        const { album, tracks } = request;
+        const check: AlbumCheck = { expected: new Map(), scan, verified: new Map() };
+        assertWindow(check);
+        const { verification } = scan;
+        const reasons: NonNullable<AutomaticAlbumResult['reasons']> = [];
+        for (const { song } of tracks) {
+            if (!verification || verification.scope.serverId !== album.serverId) {
+                reasons.push({ id: song.id, reason: 'catalogue-unavailable' });
+                continue;
+            }
+            const hash = expectedAudioHash(
+                verification.scope,
+                verification.revision,
+                song,
+                (reason) => reasons.push({ id: song.id, reason }),
+            );
+            if (hash) check.expected.set(song.id, hash);
+        }
+        if (!tracks.length || tracks.some(({ song }) => song._serverId !== album.serverId))
+            throw new Error('Incomplete automatic album inventory');
+        try {
+            const result = await syncCollection(
+                'album',
+                { ...album, automatic: true },
+                tracks,
+                true,
+                false,
+                check,
+            );
+            return {
+                failed: false,
+                pending: [],
+                reasons,
+                removedSongIds: result.removedSongIds,
+                verified: [...check.expected.keys()],
+            };
+        } catch (error) {
+            assertWindow(check);
+            log.warn('Automatic album did not finish', { albumId: album.id, error });
+            // A failed album may still have committed good tracks. Count them accurately.
+            const snapshot = await readManifestSnapshot();
+            const result: AutomaticAlbumResult = {
+                failed: true,
+                pending: [],
+                removedSongIds: [],
+                verified: [],
+            };
+            for (const { song } of tracks) {
+                assertWindow(check);
+                const entry = snapshot.entries[getEntryKey(album.serverId, song.id)];
+                const file = entry && (await resolveValidEntryFile(entry));
+                const expected = check.expected.get(song.id);
+                if (!file || entry.fingerprint !== getFingerprint(song))
+                    result.pending.push(song.id);
+                else if (expected) {
+                    const actual = await fileDigest(file.filePath, entry.verified);
+                    if (actual.hash === expected) result.verified.push(song.id);
+                    else result.pending.push(song.id);
+                }
+            }
+            return result;
+        }
+    },
+);
 
 ipcMain.handle('offline-download', async (_event, request: OfflineDownloadRequest) => {
     const [entry] = await downloadBatch({
@@ -948,13 +1448,7 @@ ipcMain.handle('offline-list', async (): Promise<OfflineEntry[]> => {
     const manifest = await readManifest();
     const entries = await Promise.all(
         Object.values(manifest.entries).map(async (entry) => {
-            const filePath = resolveEntryPath(entry.fileName);
-            if (!filePath) return null;
-            const exists = await fs
-                .access(filePath)
-                .then(() => true)
-                .catch(() => false);
-            return exists ? entry : null;
+            return (await resolveValidEntryFile(entry)) ? entry : null;
         }),
     );
     return entries.filter((entry): entry is OfflineEntry => entry !== null);
@@ -965,7 +1459,7 @@ ipcMain.handle('offline-playlist-list', async (): Promise<OfflinePlaylist[]> => 
 });
 ipcMain.handle('offline-album-list', async (): Promise<OfflineAlbum[]> => {
     const manifest = await readManifest();
-    return Object.values(manifest.albums);
+    return Object.values(manifest.albums).filter((album) => album.songIds.length > 0);
 });
 ipcMain.handle('offline-album-remove', (_event, serverId: string, albumId: string) =>
     removeAlbum(serverId, albumId),
@@ -982,6 +1476,31 @@ ipcMain.handle('offline-playlist-sync', (_event, request: OfflinePlaylistSyncReq
 ipcMain.handle('offline-remove', (_event, serverId: string, songId: string) =>
     remove(serverId, songId),
 );
-ipcMain.handle('offline-resolve', (_event, serverId: string, songId: string) =>
-    resolveOfflineSource(serverId, songId),
+ipcMain.handle(
+    'offline-resolve',
+    (_event, serverId: string, songId: string, readTrackGain?: boolean) =>
+        resolveOfflineSource(serverId, songId, readTrackGain),
+);
+ipcMain.on('companion-pairing-status', (event) => {
+    event.returnValue = pairingStatus();
+});
+ipcMain.handle('companion-review-code', (_event, code: unknown) => {
+    const { fingerprint, url } = parseCompanionPairing(code);
+    return { endpoint: url, fingerprint };
+});
+ipcMain.handle('companion-pair-player', (event, code: unknown, media: unknown) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame)
+        throw new Error('Open KatiesAmp Settings to pair.');
+    return pairCompanion(code, media);
+});
+ipcMain.on('smart-fades-enabled', (event) => {
+    event.returnValue = pairingStatus().paired;
+});
+ipcMain.handle('jellyfin-fade-sync', (event, ...args: Parameters<typeof syncJellyfinFades>) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame)
+        throw new Error('Invalid frame');
+    return syncJellyfinFades(...args);
+});
+ipcMain.handle('smart-fade-recording', (_event, q: FadeRequest) =>
+    resolveFade(q, async () => (await resolveOfflineSource(q.serverId, q.id))?.filePath),
 );

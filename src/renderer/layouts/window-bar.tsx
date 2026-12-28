@@ -16,6 +16,7 @@ import styles from './window-bar.module.css';
 import { useRadioPlayer } from '/@/renderer/features/radio/hooks/use-radio-player';
 import {
     useAppStore,
+    useCurrentServer,
     useLatestVersion,
     usePlayerData,
     usePlayerStatus,
@@ -44,6 +45,9 @@ interface WindowBarControlsProps {
 
 const WindowsControls = ({ controls, title }: WindowBarControlsProps) => {
     const { handleClose, handleMaximize, handleMinimize } = controls;
+    const { t } = useTranslation();
+    const closeLabel =
+        browser && window.api.utils.isWindows() ? t('setting.minimizeToTaskbar') : undefined;
 
     return (
         <div className={styles.windowsContainer}>
@@ -61,9 +65,11 @@ const WindowsControls = ({ controls, title }: WindowBarControlsProps) => {
                     <RiCheckboxBlankLine size={13} />
                 </div>
                 <div
+                    aria-label={closeLabel}
                     className={clsx(styles.windowsButton, styles.exit)}
                     onClick={handleClose}
                     role="button"
+                    title={closeLabel}
                 >
                     <RiCloseLine size={19} />
                 </div>
@@ -140,12 +146,14 @@ export const WindowBar = () => {
     const windowBarTrackinfo = useWindowBarTrackinfo();
     const { currentVersion } = useLatestVersion();
     const appTitle = `KatiesAmp v${currentVersion}`;
+    const currentServer = useCurrentServer();
+    const username = currentServer?.username || t('page.windowBar.notConnected');
 
     const playerStatus = usePlayerStatus();
     const privateMode = useAppStore((state) => state.privateMode);
     const handleMinimize = () => minimize();
 
-    const { currentSong, index, queueLength } = usePlayerData();
+    const { currentSong, queueLength } = usePlayerData();
     const { isPlaying: isRadioPlaying, metadata, stationName } = useRadioPlayer();
     const isRadioActive = Boolean(stationName || metadata);
     const [max, setMax] = useState(localSettings?.env.START_MAXIMIZED || false);
@@ -163,9 +171,10 @@ export const WindowBar = () => {
 
     const title = useMemo(() => {
         const privateModeString = privateMode ? t('page.windowBar.privateMode') : '';
+        const appIdentity = `${appTitle} - ${username}`;
 
         if (!windowBarTrackinfo) {
-            return `${appTitle}${privateMode ? ` ${privateModeString}` : ''}`;
+            return `${appIdentity}${privateMode ? ` ${privateModeString}` : ''}`;
         }
 
         // Show radio information if radio is active
@@ -177,31 +186,29 @@ export const WindowBar = () => {
             let radioMetadata = '';
             if (metadata) {
                 if (metadata.title && metadata.artist) {
-                    radioMetadata = ` — ${metadata.artist} — ${metadata.title}`;
+                    radioMetadata = ` - ${metadata.artist} - ${metadata.title}`;
                 } else if (metadata.title) {
-                    radioMetadata = ` — ${metadata.title}`;
+                    radioMetadata = ` - ${metadata.title}`;
                 } else if (metadata.artist) {
-                    radioMetadata = ` — ${metadata.artist}`;
+                    radioMetadata = ` - ${metadata.artist}`;
                 }
             }
 
-            return `${radioStatusString}${radioTitle}${radioMetadata} — ${appTitle}${privateMode ? ` ${privateModeString}` : ''}`;
+            return `${radioStatusString}${radioTitle}${radioMetadata} - ${appIdentity}${privateMode ? ` ${privateModeString}` : ''}`;
         }
 
         // Show regular song information
         const statusString = playerStatus === PlayerStatus.PAUSED ? t('page.windowBar.paused') : '';
-        const queueString = queueLength ? `(${index + 1} / ${queueLength}) ` : '';
-        const title = `${
-            queueLength
-                ? `${statusString}${queueString}${currentSong?.name}${currentSong?.artistName ? ` — ${currentSong?.artistName} — ${appTitle}` : ''}`
-                : appTitle
-        }${privateMode ? ` ${privateModeString}` : ''}`;
-        return title;
+        const artist = currentSong?.artistName || t('page.windowBar.unknownArtist');
+        const track = currentSong?.name || t('page.windowBar.unknownTrack');
+        const trackTitle = queueLength
+            ? `${statusString}${artist} - ${track} - ${appIdentity}`
+            : appIdentity;
+        return `${trackTitle}${privateMode ? ` ${privateModeString}` : ''}`;
     }, [
         appTitle,
         currentSong?.artistName,
         currentSong?.name,
-        index,
         isRadioActive,
         isRadioPlaying,
         metadata,
@@ -211,6 +218,7 @@ export const WindowBar = () => {
         stationName,
         t,
         windowBarTrackinfo,
+        username,
     ]);
 
     useEffect(() => {

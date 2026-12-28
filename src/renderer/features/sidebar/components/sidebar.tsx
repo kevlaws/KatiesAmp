@@ -17,6 +17,7 @@ import { SidebarAlbumList } from '/@/renderer/features/sidebar/components/sideba
 import { SidebarCollectionList } from '/@/renderer/features/sidebar/components/sidebar-collection-list';
 import { SidebarIcon } from '/@/renderer/features/sidebar/components/sidebar-icon';
 import { SidebarItem } from '/@/renderer/features/sidebar/components/sidebar-item';
+import { SidebarVenueLists } from '/@/renderer/features/sidebar/components/sidebar-venue-lists';
 import {
     useAppStore,
     useAppStoreActions,
@@ -58,6 +59,7 @@ export const Sidebar = () => {
             Folders: t('page.sidebar.folders'),
             Genres: t('page.sidebar.genres'),
             Home: t('page.sidebar.home'),
+            'Live music': t('page.liveMusic.nav'),
             'Now Playing': t('page.sidebar.nowPlaying'),
             Playlists: t('page.sidebar.playlists'),
             Radio: t('page.sidebar.radio'),
@@ -114,7 +116,6 @@ export const Sidebar = () => {
                         content: styles.accordionContent,
                         control: styles.accordionControl,
                         item: styles.accordionItem,
-                        root: styles.accordionRoot,
                     }}
                     defaultValue={['library', 'collections', 'albums']}
                     multiple
@@ -147,6 +148,7 @@ export const Sidebar = () => {
                     <SidebarCollectionList />
                     <SidebarAlbumList />
                 </Accordion>
+                <SidebarVenueLists />
             </ScrollArea>
             <AnimatePresence initial={false} mode="popLayout">
                 {showImage && <SidebarImage />}

@@ -1,6 +1,5 @@
 import { t } from 'i18next';
 import { useCallback, useState } from 'react';
-import { ZodError } from 'zod';
 
 import { DiffVisualiser } from '/@/renderer/components/settings-diff-visualiser/settings-diff-visualiser';
 import {
@@ -32,10 +31,9 @@ export const ExportImportSettingsModal = () => {
 
     const onItemSelected = useCallback((itemContents: string) => {
         const settingsFile = JSON.parse(itemContents) as VersionedSettings;
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Version needs to be omitted from the settings object
         const { version, ...settings } = settingsFile;
-        const parsedResult = settings as SettingsState;
-        setSettingsFile(parsedResult);
+        // Preview and apply the same migrated preferences that passed validation.
+        setSettingsFile(migrateSettings(settings, version || 0));
         setCurrentScreen(SCREENS.DIFF_VISUALS);
     }, []);
 
@@ -57,8 +55,7 @@ export const ExportImportSettingsModal = () => {
             const validationRes = ValidationSettingsStateSchema.safeParse(migratedSettings);
 
             if (!validationRes.success) {
-                const error = validationRes.error as ZodError;
-                const firstError = error.errors.pop();
+                const firstError = validationRes.error.issues[0];
 
                 const dotPath = firstError?.path.join('.');
                 const reason = firstError?.message;

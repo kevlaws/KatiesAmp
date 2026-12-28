@@ -20,6 +20,7 @@ const WINDOW_BAR_OPTIONS = [
 ];
 
 const localSettings = isElectron() ? window.api.localSettings : null;
+const isWindows = isElectron() && window.api.utils.isWindows();
 
 export const WindowSettings = memo(() => {
     const { t } = useTranslation();
@@ -119,9 +120,9 @@ export const WindowSettings = memo(() => {
                     }}
                 />
             ),
-            description: t('setting.trayEnabled', {
-                context: 'description',
-            }),
+            description: isWindows
+                ? t('setting.windowsTrayDescription')
+                : t('setting.trayEnabled', { context: 'description' }),
             isHidden: !isElectron(),
             note: t('common.restartRequired'),
             title: t('setting.trayEnabled'),
@@ -146,7 +147,7 @@ export const WindowSettings = memo(() => {
             description: t('setting.minimizeToTray', {
                 context: 'description',
             }),
-            isHidden: !isElectron() || !settings.tray,
+            isHidden: !isElectron() || isWindows || !settings.tray,
             title: t('setting.minimizeToTray'),
         },
         {
@@ -169,13 +170,13 @@ export const WindowSettings = memo(() => {
             description: t('setting.exitToTray', {
                 context: 'description',
             }),
-            isHidden: !isElectron() || !settings.tray,
+            isHidden: !isElectron() || isWindows || !settings.tray,
             title: t('setting.exitToTray'),
         },
         {
             control: (
                 <Switch
-                    aria-label="Toggle start in tray"
+                    aria-label={t('setting.startMinimized')}
                     defaultChecked={settings.startMinimized}
                     disabled={!isElectron()}
                     onChange={(e) => {
@@ -189,9 +190,9 @@ export const WindowSettings = memo(() => {
                     }}
                 />
             ),
-            description: t('setting.startMinimized', {
-                context: 'description',
-            }),
+            description: isWindows
+                ? t('setting.windowsStartMinimized')
+                : t('setting.startMinimized', { context: 'description' }),
             isHidden: !isElectron() || !settings.tray,
             title: t('setting.startMinimized'),
         },

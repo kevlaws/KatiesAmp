@@ -1,6 +1,35 @@
 import type { Song } from '/@/shared/types/domain-types';
+import type { FadeScope } from '/@/shared/types/smart-fades';
+
+export type AutomaticAlbumResult = {
+    failed: boolean;
+    pending: string[];
+    reasons?: { id: string; reason: VerificationReason }[];
+    removedSongIds: string[];
+    verified: string[];
+};
+
+export type AutomaticScan = {
+    endsAt: number;
+    id: string;
+    verification?: { revision: string; scope: FadeScope };
+};
+
+export type DownloadCheckTrack = Pick<
+    Song,
+    | '_serverId'
+    | 'bitRate'
+    | 'codec'
+    | 'container'
+    | 'duration'
+    | 'id'
+    | 'sampleRate'
+    | 'size'
+    | 'updatedAt'
+>;
 
 export type OfflineAlbum = {
+    automatic?: boolean;
     id: string;
     name: string;
     serverId: string;
@@ -9,7 +38,8 @@ export type OfflineAlbum = {
 };
 
 export type OfflineAlbumSyncRequest = {
-    album: Pick<OfflineAlbum, 'id' | 'name' | 'serverId'>;
+    album: Pick<OfflineAlbum, 'automatic' | 'id' | 'name' | 'serverId'>;
+    preserveExisting?: boolean;
     silent?: boolean;
     tracks: OfflineDownloadRequest[];
 };
@@ -40,6 +70,7 @@ export type OfflineDownloadRequest = {
 };
 
 export type OfflineDownloadTask = {
+    automatic?: boolean;
     bytesDownloaded: number;
     bytesTotal: number;
     completed: number;
@@ -68,10 +99,12 @@ export type OfflineEntry = {
     playlistIds: string[];
     size: number;
     song: Song;
+    verified?: { hash: string; stamp: string };
 };
 
 export type OfflinePlaybackSource = {
     filePath: string;
+    trackGainDB?: number;
     url: string;
 };
 
@@ -81,10 +114,12 @@ export type OfflinePlaylist = {
     serverId: string;
     songIds: string[];
     syncedAt: string;
+    trackCount?: number;
 };
 
 export type OfflinePlaylistSyncRequest = {
     playlist: Pick<OfflinePlaylist, 'id' | 'name' | 'serverId'>;
+    preserveExisting?: boolean;
     silent?: boolean;
     tracks: OfflineDownloadRequest[];
 };
@@ -107,3 +142,10 @@ export type OfflineStorageInfo = {
     defaultDirectory: string;
     directory: string;
 };
+
+export type VerificationReason =
+    | 'analysis-missing'
+    | 'catalogue-unavailable'
+    | 'duration-mismatch'
+    | 'size-mismatch'
+    | 'track-not-indexed';

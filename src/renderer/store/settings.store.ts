@@ -24,14 +24,22 @@ import {
     SONG_TABLE_COLUMNS,
 } from '/@/renderer/components/item-list/item-table-list/default-columns';
 import {
+    AUTOMATIC_ALBUM_DOWNLOAD_DEFAULTS,
+    AUTOMATIC_ALBUM_DOWNLOAD_SETTINGS_MIGRATION_VERSION,
+    AutomaticAlbumDownloadSettingsSchema,
+    migrateAutomaticAlbumDownloadSettings,
+} from '/@/renderer/features/offline/utils/automatic-album-download-settings';
+import {
     migrateVolumeLevelingSettings,
     VOLUME_LEVELING_MIGRATION_VERSION,
 } from '/@/renderer/features/player/audio-player/utils/volume-leveling';
 import { audiomotionanalyzerPresets } from '/@/renderer/features/visualizer/components/audiomotionanalyzer/presets';
 import { AppRoute } from '/@/renderer/router/routes';
 import {
+    addLiveMusicSidebarItem,
     KATIESAMP_DEFAULT_UI_SETTINGS,
     KATIESAMP_SIDEBAR_MIGRATION_VERSION,
+    LIVE_MUSIC_SIDEBAR_VERSION,
     migrateKatiesAmpSidebarSettings,
 } from '/@/renderer/store/default-ui-settings';
 import { getEnvSettingsOverrides } from '/@/renderer/store/env-settings-overrides';
@@ -55,6 +63,7 @@ import {
 import { IMAGE_PLACEHOLDER_PRIORITIES } from '/@/shared/utils/image-hash';
 
 const utils = isElectron() ? window.api.utils : null;
+const PLAYER_SELECTION_VERSION = 41;
 
 const getDefaultListColumns = (columns: readonly string[]): TableColumn[] =>
     columns.map((column) => column as TableColumn);
@@ -539,6 +548,7 @@ export const GeneralSettingsSchema = z.object({
     artistItems: z.array(SortableItemSchema(ArtistItemSchema)),
     artistRadioCount: z.number(),
     artistReleaseTypeItems: z.array(SortableItemSchema(ArtistReleaseTypeItemSchema)),
+    automaticAlbumDownloads: AutomaticAlbumDownloadSettingsSchema,
     autoSave: AutoSaveSchema,
     blurExplicitImages: z.boolean(),
     buttonSize: z.number(),
@@ -725,6 +735,7 @@ const PlayerFilterSchema = z.object({
 
 const PlaybackSettingsSchema = z.object({
     audioDeviceId: z.string().nullable().optional(),
+    audioDeviceLabel: z.string().nullable().optional(),
     audioFadeOnStatusChange: z.boolean(),
     compressor: CompressorSettingsSchema,
     consumeQueue: z.boolean(),
@@ -732,6 +743,7 @@ const PlaybackSettingsSchema = z.object({
     filters: z.array(PlayerFilterSchema),
     mediaSession: z.boolean(),
     mpvAudioDeviceId: z.string().nullable().optional(),
+    mpvAudioDeviceLabel: z.string().nullable().optional(),
     mpvExtraParameters: z.array(z.string()),
     mpvProperties: MpvSettingsSchema,
     preservePitch: z.boolean(),
@@ -740,6 +752,7 @@ const PlaybackSettingsSchema = z.object({
     scrobble: ScrobbleSettingsSchema,
     transcode: TranscodingConfigSchema,
     type: z.nativeEnum(PlayerType),
+    venueOutputBoostDB: z.union([z.literal(3), z.literal(6), z.literal(12)]).default(3),
     volumeLevelingMode: z.enum(['natural', 'off', 'tavern']).default('natural'),
     webAudio: z.boolean(),
 });
@@ -857,7 +870,7 @@ export const ValidationSettingsStateSchema = z.object({
     font: FontSettingsSchema,
     general: GeneralSettingsSchema,
     hotkeys: HotkeysSettingsSchema,
-    lists: z.record(z.nativeEnum(ItemListKey), ItemListConfigSchema),
+    lists: z.partialRecord(z.enum(ItemListKey), ItemListConfigSchema),
     lyrics: LyricsSettingsSchema,
     lyricsDisplay: z.record(z.string(), LyricsDisplaySettingsSchema),
     playback: PlaybackSettingsSchema,
@@ -1041,6 +1054,7 @@ export enum SidebarItem {
     FOLDERS = 'Folders',
     GENRES = 'Genres',
     HOME = 'Home',
+    LIVE_MUSIC = 'Live music',
     NOW_PLAYING = 'Now Playing',
     PLAYLISTS = 'Playlists',
     RADIO = 'Radio',
@@ -1235,6 +1249,12 @@ export const sidebarItems: SidebarItemType[] = [
         route: AppRoute.LIBRARY_ARTISTS,
     },
     {
+        disabled: !defaultSidebarEnabledItems.has('Live music'),
+        id: SidebarItem.LIVE_MUSIC,
+        label: i18n.t('page.liveMusic.nav'),
+        route: AppRoute.LIVE_MUSIC,
+    },
+    {
         disabled: !defaultSidebarEnabledItems.has('Genres'),
         id: 'Genres',
         label: i18n.t('page.sidebar.genres'),
@@ -1371,6 +1391,7 @@ const initialState: SettingsState = {
         artistItems,
         artistRadioCount: 20,
         artistReleaseTypeItems,
+        automaticAlbumDownloads: { ...AUTOMATIC_ALBUM_DOWNLOAD_DEFAULTS },
         autoSave: {
             count: 10,
             enabled: false,
@@ -2068,6 +2089,7 @@ const initialState: SettingsState = {
     },
     playback: {
         audioDeviceId: undefined,
+        audioDeviceLabel: undefined,
         audioFadeOnStatusChange: true,
         compressor: {
             attack: 20,
@@ -2100,6 +2122,7 @@ const initialState: SettingsState = {
         filters: [],
         mediaSession: false,
         mpvAudioDeviceId: undefined,
+        mpvAudioDeviceLabel: undefined,
         mpvExtraParameters: [],
         mpvProperties: {
             audioExclusiveMode: 'no',
@@ -2125,6 +2148,7 @@ const initialState: SettingsState = {
             enabled: false,
         },
         type: PlayerType.WEB,
+        venueOutputBoostDB: 3,
         volumeLevelingMode: 'natural',
         webAudio: true,
     },
@@ -2434,6 +2458,7 @@ export const useSettingsStore = createWithEqualityFn<SettingsSlice>()(
             merge: mergeOverridingColumns,
             migrate(persistedState, version) {
                 const state = persistedState as SettingsSlice;
+                migrateAutomaticAlbumDownloadSettings(state, version);
 
                 if (version === 8) {
                     state.general.sidebarItems = state.general.sidebarItems.filter(
@@ -2938,12 +2963,27 @@ export const useSettingsStore = createWithEqualityFn<SettingsSlice>()(
                 }
 
                 migrateVolumeLevelingSettings(state, version);
+                if (state.playback?.type === PlayerType.JUKEBOX) {
+                    state.playback.type = PlayerType.WEB;
+                }
+                if (state.playback?.previousPlayerType === PlayerType.JUKEBOX) {
+                    state.playback.previousPlayerType = PlayerType.WEB;
+                }
                 migrateKatiesAmpSidebarSettings(state, version);
+                if (version < LIVE_MUSIC_SIDEBAR_VERSION && state.general?.sidebarItems) {
+                    addLiveMusicSidebarItem(
+                        state.general.sidebarItems,
+                        sidebarItems.find((item) => item.id === SidebarItem.LIVE_MUSIC)!,
+                    );
+                }
 
                 return persistedState;
             },
             name: 'store_settings',
             version: Math.max(
+                PLAYER_SELECTION_VERSION,
+                LIVE_MUSIC_SIDEBAR_VERSION,
+                AUTOMATIC_ALBUM_DOWNLOAD_SETTINGS_MIGRATION_VERSION,
                 VOLUME_LEVELING_MIGRATION_VERSION,
                 KATIESAMP_SIDEBAR_MIGRATION_VERSION,
             ),
@@ -2959,6 +2999,9 @@ export const useTableSettings = (type: ItemListKey) =>
     useSettingsStore((state) => state.lists[type as keyof typeof state.lists]);
 
 export const useGeneralSettings = () => useSettingsStore((state) => state.general, shallow);
+
+export const useAutomaticAlbumDownloadSettings = () =>
+    useSettingsStore((state) => state.general.automaticAlbumDownloads, shallow);
 
 export const usePlaybackType = () => useSettingsStore((state) => state.playback.type, shallow);
 

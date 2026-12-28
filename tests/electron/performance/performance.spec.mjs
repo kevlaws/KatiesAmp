@@ -1,7 +1,14 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { expect, getSongCell, login, navigateTo, test } from '../fixtures/katiesamp-test.mjs';
+import {
+    electronVersion,
+    expect,
+    getSongCell,
+    login,
+    navigateTo,
+    test,
+} from '../fixtures/katiesamp-test.mjs';
 
 const numberFromEnvironment = (name, fallback) => {
     const value = Number.parseFloat(process.env[name] || '');
@@ -136,6 +143,8 @@ test('@full @performance-release stays inside startup and idle resource budgets'
     launchDurationMs,
     page,
 }, testInfo) => {
+    const runtime = await electronApp.evaluate(() => process.versions.electron);
+    expect(runtime, 'Electron version in the running player').toBe(electronVersion);
     await login(page);
     await page.waitForTimeout(3_000);
     const startedAt = performance.now();
@@ -147,6 +156,7 @@ test('@full @performance-release stays inside startup and idle resource budgets'
     });
     const summary = await attachReport({
         details: {
+            electronVersion: runtime,
             executable: process.env.KATIESAMP_EXECUTABLE_PATH || 'development Electron runtime',
             launchDurationMs: round(launchDurationMs),
             scenario: 'startup-and-idle',

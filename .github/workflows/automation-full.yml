@@ -2,7 +2,7 @@ name: KatiesAmp Full
 
 on:
     pull_request:
-        branches: [development]
+        branches: [development, beta/smart-fades]
     workflow_call:
     workflow_dispatch:
 

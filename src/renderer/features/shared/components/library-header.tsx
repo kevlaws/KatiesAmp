@@ -162,6 +162,7 @@ export const LibraryHeader = forwardRef(
                 className={clsx(
                     styles.libraryHeader,
                     containerClassName,
+                    item.type === LibraryItem.ALBUM && styles.album,
                     compact && styles.compact,
                 )}
                 ref={ref}
@@ -253,6 +254,7 @@ export const LibraryHeader = forwardRef(
                             style={{
                                 fontSize: calculateTitleSize(title),
                             }}
+                            title={compact || item.type === LibraryItem.ALBUM ? title : undefined}
                         >
                             {title}
                         </h1>

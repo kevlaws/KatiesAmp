@@ -54,10 +54,7 @@ interface RightSidebarProps {
 }
 
 export const RightSidebar = forwardRef(
-    (
-        { isResizing: isResizingRight, startResizing }: RightSidebarProps,
-        ref: Ref<HTMLDivElement>,
-    ) => {
+    ({ isResizing: isResizingRight, startResizing }: RightSidebarProps, ref: Ref<HTMLElement>) => {
         const rightExpanded = useAppStore((state) => state.sidebar.rightExpanded);
         const sideQueueType = useSideQueueType();
         const sideQueueLayout = useSideQueueLayout();
@@ -76,6 +73,7 @@ export const RightSidebar = forwardRef(
                         })}
                         id="sidebar-queue"
                         key="queue-sidebar"
+                        ref={ref}
                     >
                         <ResizeHandle
                             isResizing={isResizingRight}
@@ -84,7 +82,6 @@ export const RightSidebar = forwardRef(
                                 startResizing(isVerticalLayout ? 'top' : 'right', e.nativeEvent);
                             }}
                             placement={isVerticalLayout ? 'top' : 'left'}
-                            ref={ref}
                         />
                         <SidebarPlayQueue />
                     </aside>

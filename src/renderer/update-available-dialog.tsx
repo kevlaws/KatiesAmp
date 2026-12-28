@@ -101,7 +101,7 @@ export const UpdateAvailableDialog = () => {
                     ) : (
                         <Button
                             component="a"
-                            href="https://github.com/kevlaws/feishin/releases/latest"
+                            href="https://github.com/kevlaws/KatiesAmp/releases/latest"
                             onClick={handleDismiss}
                             rightSection={<Icon icon="externalLink" size="sm" />}
                             size="xs"

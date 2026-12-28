@@ -1,3 +1,5 @@
+import type { FadeUpdate } from '/@/shared/types/smart-fades';
+
 import {
     JFAlbumArtistListSort,
     JFAlbumListSort,
@@ -18,6 +20,7 @@ import {
     NDUserListSort,
 } from '/@/shared/api/navidrome/navidrome-types';
 import { ServerFeatures } from '/@/shared/types/features-types';
+import { ResourceDocument } from '/@/shared/types/resource-document';
 import { PlayerStatus } from '/@/shared/types/types';
 
 export enum LibraryItem {
@@ -78,12 +81,16 @@ export interface QueueData {
 }
 
 export type QueueSong = Song & {
+    _contextAlbumName?: null | string;
     _contextPlaylistId?: null | string;
+    _contextPlaylistName?: null | string;
     _uniqueId: string;
+    _venueRequest?: boolean;
 };
 
 export interface QueueSource {
     id: string;
+    name?: string;
     trackIds: string[];
     type: LibraryItem.ALBUM | LibraryItem.PLAYLIST;
 }
@@ -105,6 +112,7 @@ export type ServerListItem = {
     preferRemoteUrl?: boolean;
     remoteUrl?: string;
     savePassword?: boolean;
+    serverReportedName?: string;
     type: ServerType;
     url: string;
     userId: null | string;
@@ -1635,6 +1643,7 @@ export type ControllerEndpoint = {
     getInternetRadioStations: (
         args: GetInternetRadioStationsArgs,
     ) => Promise<GetInternetRadioStationsResponse>;
+    getJellyfinFades: (args: JellyfinFadesArgs) => Promise<FadeUpdate | null>;
     getLyrics?: (args: LyricsArgs) => Promise<LyricsResponse>;
     getMusicFolderList: (args: MusicFolderListArgs) => Promise<MusicFolderListResponse>;
     getPlaylistDetail: (args: PlaylistDetailArgs) => Promise<PlaylistDetailResponse>;
@@ -1644,6 +1653,8 @@ export type ControllerEndpoint = {
     getPlaylistSongList: (args: PlaylistSongListArgs) => Promise<SongListResponse>;
     getPlayQueue: (args: GetQueueArgs) => Promise<GetQueueResponse>;
     getRandomSongList: (args: RandomSongListArgs) => Promise<SongListResponse>;
+    getResourceDocuments: (args: BaseEndpointArgs) => Promise<ResourceDocument[]>;
+    getResourcePdf: (args: ResourcePdfArgs) => Promise<Uint8Array>;
     getRoles: (args: BaseEndpointArgs) => Promise<Array<string | { label: string; value: string }>>;
     getScanStatus: (args: GetScanStatusArgs) => Promise<GetScanStatusResponse>;
     getServerInfo: (args: ServerInfoArgs) => Promise<ServerInfo>;
@@ -1788,6 +1799,9 @@ export type InternalControllerEndpoint = {
     getInternetRadioStations: (
         args: ReplaceApiClientProps<GetInternetRadioStationsArgs>,
     ) => Promise<GetInternetRadioStationsResponse>;
+    getJellyfinFades?: (
+        args: ReplaceApiClientProps<JellyfinFadesArgs>,
+    ) => Promise<FadeUpdate | null>;
     getLyrics?: (args: ReplaceApiClientProps<LyricsArgs>) => Promise<LyricsResponse>;
     getMusicFolderList: (
         args: ReplaceApiClientProps<MusicFolderListArgs>,
@@ -1809,6 +1823,10 @@ export type InternalControllerEndpoint = {
     getRandomSongList: (
         args: ReplaceApiClientProps<RandomSongListArgs>,
     ) => Promise<SongListResponse>;
+    getResourceDocuments?: (
+        args: ReplaceApiClientProps<BaseEndpointArgs>,
+    ) => Promise<ResourceDocument[]>;
+    getResourcePdf?: (args: ReplaceApiClientProps<ResourcePdfArgs>) => Promise<Uint8Array>;
     getRoles: (
         args: ReplaceApiClientProps<BaseEndpointArgs>,
     ) => Promise<Array<string | { label: string; value: string }>>;
@@ -1943,6 +1961,7 @@ export type MoveItemQuery = {
 
 export type ReplaceApiClientProps<T> = BaseEndpointArgsWithServer & Omit<T, 'apiClientProps'>;
 
+export type ResourcePdfArgs = BaseEndpointArgs & { query: { id: string } };
 export type SaveQueueArgs = BaseEndpointArgs & {
     query: SaveQueueQuery;
 };
@@ -1956,6 +1975,7 @@ export type SaveQueueQuery = {
 export type ServerInfo = {
     features: ServerFeatures;
     id?: string;
+    name?: string;
     version: string;
 };
 
@@ -2108,3 +2128,5 @@ type BaseEndpointArgsWithServer = {
     };
     context?: ApiContext;
 };
+
+type JellyfinFadesArgs = BaseEndpointArgs & { revision?: string };

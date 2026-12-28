@@ -20,6 +20,17 @@ const quit = () => {
     ipcRenderer.send('window-quit');
 };
 
+const confirmQuit = (password: string): Promise<boolean> =>
+    ipcRenderer.invoke('window-confirm-quit', password);
+
+const onQuitRequest = (callback: (open: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, open: boolean) => callback(open);
+    ipcRenderer.on('renderer-quit-request', listener);
+    return () => {
+        ipcRenderer.removeListener('renderer-quit-request', listener);
+    };
+};
+
 const devtools = () => {
     ipcRenderer.send('window-dev-tools');
 };
@@ -30,10 +41,12 @@ const clearCache = (): Promise<void> => {
 
 export const browser = {
     clearCache,
+    confirmQuit,
     devtools,
     exit,
     maximize,
     minimize,
+    onQuitRequest,
     quit,
     unmaximize,
 };
