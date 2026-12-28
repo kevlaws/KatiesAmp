@@ -16,11 +16,19 @@ on:
                 required: false
                 type: string
             release_title:
-                description: Optional funny release subtitle, for example Permission to Rock
+                description: Funny headline for GitHub and the player (required for stable)
                 required: false
                 type: string
             release_intro:
-                description: Optional funny introduction shown above the generated change list
+                description: Opening joke about this update (required for stable)
+                required: false
+                type: string
+            release_changes:
+                description: What changed for staff (required for stable)
+                required: false
+                type: string
+            release_guidance:
+                description: What staff should do, including when no action is needed (required for stable)
                 required: false
                 type: string
 
@@ -33,7 +41,7 @@ jobs:
         uses: ./.github/workflows/automation-full.yml
 
     release:
-        name: Publish Windows x64
+        name: Prepare Windows x64 release
         needs: checks
         runs-on: windows-latest
         timeout-minutes: 45
@@ -99,10 +107,15 @@ jobs:
                   KATIESAMP_RELEASE_CHANNEL: ${{ inputs.channel }}
                   KATIESAMP_RELEASE_INTRO: ${{ inputs.release_intro }}
                   KATIESAMP_RELEASE_TITLE: ${{ inputs.release_title }}
+                  KATIESAMP_RELEASE_CHANGES: ${{ inputs.release_changes }}
+                  KATIESAMP_RELEASE_GUIDANCE: ${{ inputs.release_guidance }}
                   KATIESAMP_RELEASE_VERSION: ${{ steps.version.outputs.version }}
               run: |
                   $releaseNotes = node scripts/automation/generate-release-notes.mjs | ConvertFrom-Json
-                  $releaseNotes.notes | Set-Content -LiteralPath '.release-intro.md'
+                  if ($LASTEXITCODE -ne 0 -or !$releaseNotes.title -or !$releaseNotes.notes) {
+                      throw 'Release notes are incomplete.'
+                  }
+                  $releaseNotes.notes | Set-Content -LiteralPath '.release-intro.md' -Encoding utf8NoBOM
                   "title=$($releaseNotes.title)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
             - name: Download the previous beta installer
@@ -166,8 +179,8 @@ jobs:
             - name: Generate SHA-256 checksums
               shell: pwsh
               run: |
-                  Get-ChildItem dist -File |
-                      Where-Object { $_.Extension -in '.exe', '.blockmap', '.yml' } |
+                  $installer = 'dist/KatiesAmp-${{ steps.version.outputs.version }}-win-x64.exe'
+                  Get-Item -LiteralPath @($installer, "$installer.blockmap", 'dist/${{ steps.version.outputs.manifest }}') -ErrorAction Stop |
                       ForEach-Object {
                           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
                           "$hash  $($_.Name)"
@@ -180,7 +193,7 @@ jobs:
                   path: |
                       dist/*.exe
                       dist/*.blockmap
-                      dist/*.yml
+                      dist/${{ steps.version.outputs.manifest }}
                       dist/SHA256SUMS.txt
                   if-no-files-found: error
                   retention-days: 30
@@ -194,24 +207,28 @@ jobs:
                   if-no-files-found: ignore
                   retention-days: 30
 
-            - name: Publish GitHub release
+            - name: Draft stable release for private guide checks or publish prerelease
               shell: pwsh
               env:
                   KATIESAMP_RELEASE_TITLE: ${{ steps.release-notes.outputs.title }}
               run: |
-                  $assets = Get-ChildItem dist -File |
-                      Where-Object { $_.Extension -in '.exe', '.blockmap', '.yml', '.txt' } |
-                      ForEach-Object { $_.FullName }
-                  $releaseIntro = Get-Content -LiteralPath '.release-intro.md' -Raw
+                  $installer = 'dist/KatiesAmp-${{ steps.version.outputs.version }}-win-x64.exe'
+                  $assets = @($installer, "$installer.blockmap", 'dist/${{ steps.version.outputs.manifest }}', 'dist/SHA256SUMS.txt')
                   $arguments = @(
                       'release', 'create', '${{ steps.version.outputs.tag }}',
+                      '--repo', 'kevlaws/KatiesAmp',
                       '--target', '${{ github.sha }}',
                       '--title', $env:KATIESAMP_RELEASE_TITLE,
-                      '--generate-notes',
-                      '--notes', $releaseIntro
+                      '--notes-file', '.release-intro.md'
                   )
                   if ('${{ inputs.channel }}' -eq 'beta') {
                       $arguments += '--prerelease'
+                  } else {
+                      $arguments += '--draft'
                   }
                   $arguments += $assets
                   & gh @arguments
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  if ('${{ inputs.channel }}' -eq 'release') {
+                      'Stable draft only. Complete the private guide and release checks before publishing.' >> $env:GITHUB_STEP_SUMMARY
+                  }
