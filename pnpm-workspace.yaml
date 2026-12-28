@@ -7,6 +7,7 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
     - 'taglib-wasm@1.5.1'
 overrides:
+    '@types/electron-localshortcut>electron': '$electron'
     'xml2js': '0.5.0'
     # Only these parent versions restrict patched dependencies. Review on parent upgrades.
     'app-builder-lib@26.15.7>semver': '7.8.6'

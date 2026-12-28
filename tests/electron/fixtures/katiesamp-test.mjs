@@ -11,6 +11,7 @@ import { startMockJellyfin } from './mock-jellyfin.mjs';
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(currentDirectory, '../../..');
 const manifest = JSON.parse(readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
+export const electronVersion = manifest.devDependencies.electron;
 export const packageVersion = manifest.version;
 
 const isExpectedMediaCancellation = (message) =>
