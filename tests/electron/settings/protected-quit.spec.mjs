@@ -1,5 +1,12 @@
 import { createMorningUpdates } from '../../../src/main/morning-updates.ts';
-import { expect, getSongCell, login, navigateTo, test } from '../fixtures/katiesamp-test.mjs';
+import {
+    expect,
+    getSongCell,
+    launchKatiesAmp,
+    login,
+    navigateTo,
+    test,
+} from '../fixtures/katiesamp-test.mjs';
 
 test.skip(process.platform !== 'win32', 'Windows taskbar behaviour');
 
@@ -106,8 +113,10 @@ test('@full Quit cannot create or overwrite a password and works offline with th
     await closed;
 });
 
-test('@full an approved 8am update can quit a minimised player after an unanswered prompt', async ({
+test('@full a minimised player can quit for an approved 8am update and reopen with its settings', async ({
     electronApp,
+    mockJellyfin,
+    userDataDirectory,
 }) => {
     const page = await electronApp.firstWindow();
     await expect(page.getByLabel('Username')).toBeVisible();
@@ -149,11 +158,26 @@ test('@full an approved 8am update can quit a minimised player after an unanswer
     tick();
     expect(updates.report().status).toBe('installing');
     expect(installs).toBe(0);
+    const child = electronApp.process();
     const closed = page.waitForEvent('close');
     tick();
     tick();
     await closed;
     expect(installs).toBe(1);
+    await expect.poll(() => child.exitCode).toBe(0);
+
+    // Stand in for the installer's relaunch, using the same isolated profile.
+    const restarted = await launchKatiesAmp({ mockJellyfin, userDataDirectory });
+    try {
+        const reopened = await restarted.firstWindow();
+        await expect(reopened.getByLabel('Username')).toBeVisible();
+        const passwordSet = await reopened.evaluate(() =>
+            window.api.localSettings.adminPasswordIsSet(),
+        );
+        expect(passwordSet).toBe(true);
+    } finally {
+        await restarted.close();
+    }
 });
 
 test('@full a committed Windows session end can close the player without an admin prompt', async ({

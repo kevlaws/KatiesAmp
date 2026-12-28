@@ -1,7 +1,6 @@
 appId: com.kevlaws.katiesamp
 productName: KatiesAmp
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
-electronVersion: 43.7.0
 directories:
     buildResources: assets
 files:
