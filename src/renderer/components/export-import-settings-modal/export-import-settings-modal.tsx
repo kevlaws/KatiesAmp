@@ -1,6 +1,5 @@
 import { t } from 'i18next';
 import { useCallback, useState } from 'react';
-import { ZodError } from 'zod';
 
 import { DiffVisualiser } from '/@/renderer/components/settings-diff-visualiser/settings-diff-visualiser';
 import {
@@ -56,8 +55,7 @@ export const ExportImportSettingsModal = () => {
             const validationRes = ValidationSettingsStateSchema.safeParse(migratedSettings);
 
             if (!validationRes.success) {
-                const error = validationRes.error as ZodError;
-                const firstError = error.errors.pop();
+                const firstError = validationRes.error.issues[0];
 
                 const dotPath = firstError?.path.join('.');
                 const reason = firstError?.message;
