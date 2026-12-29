@@ -68,6 +68,8 @@ if (!publicInfo.StartupWizardCompleted) {
         },
         method: 'POST',
     });
+    // On a fresh server, GET initialises the first user before POST can update it.
+    await request('/Startup/User');
     await request('/Startup/User', {
         body: { Name: username, Password: password },
         method: 'POST',
