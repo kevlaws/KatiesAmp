@@ -1,5 +1,6 @@
+/// <reference types="electron-vite/node" />
+
 import axios, { AxiosResponse } from 'axios';
-import { load } from 'cheerio';
 
 import {
     InternetProviderLyricResponse,
@@ -7,6 +8,7 @@ import {
     LyricSearchQuery,
     LyricSource,
 } from '.';
+import createLyricsWorker from './genius-worker?nodeWorker';
 import { orderSearchResults } from './shared';
 
 import log from '/@/main/logger';
@@ -97,32 +99,44 @@ export interface Stats {
     unreviewed_annotations: number;
 }
 
-export async function getLyricsBySongId(url: string): Promise<null | string> {
-    let result: AxiosResponse<string, any>;
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+
+export async function getLyricsBySongId(url: string, signal?: AbortSignal): Promise<null | string> {
+    const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const request = signal ? AbortSignal.any([signal, deadline]) : deadline;
     try {
-        result = await axios.get<string>(url, { responseType: 'text' });
-    } catch (e) {
-        log.error('Genius lyrics request got an error!', (e as Error)?.message);
+        const { data } = await axios.get<string>(url, {
+            maxContentLength: MAX_PAGE_BYTES,
+            responseType: 'text',
+            signal: request,
+        });
+        if (request.aborted || typeof data !== 'string' || !data.trim()) return null;
+
+        // Load the parser only on demand and keep large pages off the main thread.
+        const worker = createLyricsWorker({ workerData: data });
+        const stop = () => {
+            void worker.terminate();
+        };
+        request.addEventListener('abort', stop, { once: true });
+        try {
+            return await new Promise<null | string>((resolve, reject) => {
+                worker.once('message', (lyrics) => resolve(request.aborted ? null : lyrics));
+                worker.once('error', reject);
+                worker.once('exit', () => resolve(null));
+            });
+        } finally {
+            request.removeEventListener('abort', stop);
+        }
+    } catch {
+        if (!request.aborted) log.warn('Genius lyrics unavailable');
         return null;
     }
-
-    const $ = load(result.data.split('<br/>').join('\n'));
-    const lyricsDiv = $('div.lyrics');
-
-    if (lyricsDiv.length > 0) return lyricsDiv.text().trim();
-
-    const lyricSections = $('div[data-lyrics-container="true"]')
-        .map((_, e) => {
-            $(e).find('[data-exclude-from-selection="true"]').remove();
-            return $(e).text();
-        })
-        .toArray()
-        .join('\n');
-    return lyricSections;
 }
 
 export async function getSearchResults(
     params: LyricSearchQuery,
+    signal?: AbortSignal,
 ): Promise<InternetProviderLyricSearchResponse[] | null> {
     let result: AxiosResponse<GeniusResponse>;
 
@@ -134,19 +148,30 @@ export async function getSearchResults(
 
     try {
         result = await axios.get(SEARCH_URL, {
+            maxContentLength: MAX_PAGE_BYTES,
             params: {
                 per_page: '5',
                 q: searchQuery,
             },
+            signal,
+            timeout: REQUEST_TIMEOUT_MS,
         });
-    } catch (e) {
-        log.error('Genius search request got an error!', (e as Error)?.message);
+    } catch {
+        if (!signal?.aborted) log.warn('Genius search unavailable');
         return null;
     }
 
-    const rawSongsResult = result.data.response?.sections?.[0]?.hits?.map((hit) => hit.result);
+    const hits = result.data?.response?.sections?.[0]?.hits;
+    if (!Array.isArray(hits) || signal?.aborted) return null;
 
-    if (!rawSongsResult) return null;
+    const rawSongsResult = hits
+        .map((hit) => hit?.result)
+        .filter(
+            (song) =>
+                typeof song?.artist_names === 'string' &&
+                typeof song.full_title === 'string' &&
+                typeof song.url === 'string',
+        );
 
     const songResults: InternetProviderLyricSearchResponse[] = rawSongsResult.map((song) => {
         return {

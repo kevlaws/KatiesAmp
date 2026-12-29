@@ -70,9 +70,10 @@ export type LyricsResponse = string | SynchronizedLyricsArray;
 export type SynchronizedLyricsArray = Array<[number, string]>;
 
 type CachedLyrics = Record<LyricSource, InternetProviderLyricResponse>;
-type GetFetcher = (id: string) => Promise<null | string>;
+type GetFetcher = (id: string, signal: AbortSignal) => Promise<null | string>;
 type SearchFetcher = (
     params: LyricSearchQuery,
+    signal: AbortSignal,
 ) => Promise<InternetProviderLyricSearchResponse[] | null>;
 
 const SEARCH_FETCHERS: Record<LyricSource, SearchFetcher> = {
@@ -95,11 +96,15 @@ const lyricCache = new Map<string, CachedLyrics>();
 
 const searchAllSources = async (
     params: LyricSearchQuery,
+    signal: AbortSignal,
 ): Promise<InternetProviderLyricSearchResponse[]> => {
     const sources = store.get('lyrics', []) as LyricSource[];
 
     const searchPromises = sources.map((source) =>
-        SEARCH_FETCHERS[source](params).then((searchResults) => ({ searchResults, source })),
+        SEARCH_FETCHERS[source](params, signal).then((searchResults) => ({
+            searchResults,
+            source,
+        })),
     );
 
     const settled = await Promise.allSettled(searchPromises);
@@ -117,7 +122,7 @@ const searchAllSources = async (
     return allSearchResults;
 };
 
-const getRemoteLyrics = async (song: Song) => {
+const getRemoteLyrics = async (song: Song, signal: AbortSignal) => {
     const sources = store.get('lyrics', []) as LyricSource[];
 
     const cached = lyricCache.get(song.id.toString());
@@ -136,9 +141,9 @@ const getRemoteLyrics = async (song: Song) => {
         name: song.name,
     };
 
-    const allSearchResults = await searchAllSources(params);
+    const allSearchResults = await searchAllSources(params, signal);
 
-    if (allSearchResults.length === 0) {
+    if (signal.aborted || allSearchResults.length === 0) {
         return null;
     }
 
@@ -164,8 +169,8 @@ const getRemoteLyrics = async (song: Song) => {
     let lyricsFromSource: InternetProviderLyricResponse | null = null;
 
     try {
-        const lyrics = await GET_FETCHERS[bestMatch.source](bestMatch.id);
-        if (lyrics) {
+        const lyrics = await GET_FETCHERS[bestMatch.source](bestMatch.id, signal);
+        if (lyrics && !signal.aborted) {
             lyricsFromSource = {
                 artist: bestMatch.artist,
                 id: bestMatch.id,
@@ -199,8 +204,8 @@ const getRemoteLyrics = async (song: Song) => {
     return lyricsFromSource;
 };
 
-const searchRemoteLyrics = async (params: LyricSearchQuery) => {
-    const allSearchResults = await searchAllSources(params);
+const searchRemoteLyrics = async (params: LyricSearchQuery, signal: AbortSignal) => {
+    const allSearchResults = await searchAllSources(params, signal);
 
     const results: Record<LyricSource, InternetProviderLyricSearchResponse[]> = {
         [LyricSource.GENIUS]: [],
@@ -214,31 +219,39 @@ const searchRemoteLyrics = async (params: LyricSearchQuery) => {
     return results;
 };
 
-const getRemoteLyricsById = async (params: LyricGetQuery): Promise<null | string> => {
+const getRemoteLyricsById = async (
+    params: LyricGetQuery,
+    signal: AbortSignal,
+): Promise<null | string> => {
     const { remoteSongId, remoteSource } = params;
-    const response = await GET_FETCHERS[remoteSource](remoteSongId);
+    const response = await GET_FETCHERS[remoteSource](remoteSongId, signal);
 
-    if (!response) {
-        return null;
-    }
-
-    return response;
+    return signal.aborted ? null : response || null;
 };
 
-ipcMain.handle('lyric-by-song', async (_event, song: any) => {
-    const lyric = await getRemoteLyrics(song);
-    return lyric;
+// A cancelled query must only stop its own lookup in the requesting window.
+const requests = new Map<string, AbortController>();
+
+function cancellable<T, R>(fetch: (input: T, signal: AbortSignal) => Promise<R>) {
+    return async ({ sender }: Electron.IpcMainInvokeEvent, input: T, id: string) => {
+        const key = `${sender.id}:${id}`;
+        const controller = new AbortController();
+        requests.set(key, controller);
+        try {
+            return await fetch(input, controller.signal);
+        } finally {
+            requests.delete(key);
+        }
+    };
+}
+
+ipcMain.on('lyric-cancel', ({ sender }, id: string) => {
+    requests.get(`${sender.id}:${id}`)?.abort();
 });
 
-ipcMain.handle('lyric-search', async (_event, params: LyricSearchQuery) => {
-    const lyricResults = await searchRemoteLyrics(params);
-    return lyricResults;
-});
-
-ipcMain.handle('lyric-by-remote-id', async (_event, params: LyricGetQuery) => {
-    const lyricResults = await getRemoteLyricsById(params);
-    return lyricResults;
-});
+ipcMain.handle('lyric-by-song', cancellable(getRemoteLyrics));
+ipcMain.handle('lyric-search', cancellable(searchRemoteLyrics));
+ipcMain.handle('lyric-by-remote-id', cancellable(getRemoteLyricsById));
 
 ipcMain.handle('lyric-convert-furigana', async (_event, text: string) => {
     return await convertFurigana(text);
