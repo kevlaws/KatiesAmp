@@ -315,11 +315,34 @@ test('@nightly safely coalesces overlapping downloads of the same track', async 
     expect(siblingFiles.filter((name) => name.endsWith('.part'))).toEqual([]);
 });
 
-test('@nightly restores completed download history after an application restart', async ({
-    electronApp,
-    mockJellyfin,
-    userDataDirectory,
-}) => {
+// Only intercept completed history writes in this disposable Electron process. The audio and
+// manifest writes are real, as are the player's quit and restart paths.
+const interceptCompletionWrite = (electronApp, mode) =>
+    electronApp.evaluate(({ app }, behaviour) => {
+        const fs = process.getBuiltinModule('fs').promises;
+        const path = process.getBuiltinModule('path');
+        const target = path.join(app.getPath('userData'), 'offline-jobs.json.tmp');
+        const write = fs.writeFile;
+        fs.writeFile = async (file, data, ...args) => {
+            if (file === target && JSON.parse(data)[0]?.state === 'complete') {
+                globalThis.historyWriteStarted = true;
+                if (behaviour === 'unwritable') {
+                    globalThis.restoreHistoryWrites = () => {
+                        fs.writeFile = write;
+                    };
+                    throw new Error('Simulated read-only history');
+                }
+                fs.writeFile = write;
+                if (behaviour === 'fail') throw new Error('Simulated history write failure');
+                await new Promise((resolve) => {
+                    if (behaviour === 'quit') app.once('will-quit', () => setImmediate(resolve));
+                });
+            }
+            return write(file, data, ...args);
+        };
+    }, mode);
+
+const startHistoryTest = async (electronApp) => {
     const firstPage = await electronApp.firstWindow();
     await firstPage.evaluate(
         (version) => localStorage.setItem('version', JSON.stringify(version)),
@@ -327,9 +350,17 @@ test('@nightly restores completed download history after an application restart'
     );
     await login(firstPage);
     await downloadSong(firstPage);
-    await waitForTaskState(firstPage, 'complete');
-    await electronApp.close();
+    return firstPage;
+};
 
+const waitForHistoryWrite = (electronApp) =>
+    expect.poll(() => electronApp.evaluate(() => globalThis.historyWriteStarted)).toBe(true);
+
+const checkRestoredHistory = async (mockJellyfin, userDataDirectory) => {
+    const history = JSON.parse(
+        await fs.readFile(path.join(userDataDirectory, 'offline-jobs.json'), 'utf8'),
+    );
+    expect(history[0]).toMatchObject({ completed: 1, state: 'complete', total: 1 });
     const restartedApp = await launchKatiesAmp({ mockJellyfin, userDataDirectory });
     try {
         const restartedPage = await restartedApp.firstWindow();
@@ -339,11 +370,133 @@ test('@nightly restores completed download history after an application restart'
         const panel = await openDownloads(restartedPage);
         await expect(panel.getByText('Automation Track 1', { exact: true })).toBeVisible();
         await expect(panel.getByText('complete', { exact: true })).toBeVisible();
+        await expect(panel.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+        mockJellyfin.setAvailable(false);
+        const source = await resolveOfflineSong(restartedPage, 'song-1');
+        expect(source).not.toBeNull();
+        await restartedPage.evaluate(async (url) => {
+            const audio = new Audio(url);
+            audio.muted = true;
+            try {
+                await audio.play();
+                await new Promise((resolve) =>
+                    audio.addEventListener('timeupdate', resolve, { once: true }),
+                );
+                if (!audio.currentTime) throw new Error('Offline playback did not advance');
+            } finally {
+                audio.pause();
+            }
+        }, source.url);
         await expect(
             restartedPage.getByText('1 item is available offline', { exact: true }),
         ).toHaveCount(0);
+        expect(
+            mockJellyfin.state.requests.filter(
+                (request) =>
+                    request.method === 'GET' &&
+                    request.pathname.toLowerCase().endsWith('/download'),
+            ),
+        ).toHaveLength(1);
     } finally {
         await restartedApp.close().catch(() => {});
+    }
+};
+
+test('@nightly restores completed download history after an application restart', async ({
+    electronApp,
+    mockJellyfin,
+    userDataDirectory,
+}) => {
+    const page = await startHistoryTest(electronApp);
+    await waitForTaskState(page, 'complete');
+    await electronApp.close();
+    await checkRestoredHistory(mockJellyfin, userDataDirectory);
+});
+
+test('@full saves download history when quitting during a slow completion write', async ({
+    electronApp,
+    mockJellyfin,
+    userDataDirectory,
+}) => {
+    await interceptCompletionWrite(electronApp, 'quit');
+    const page = await startHistoryTest(electronApp);
+    await waitForHistoryWrite(electronApp);
+    expect((await latestTask(page)).state).toBe('downloading');
+    await electronApp.close();
+    await checkRestoredHistory(mockJellyfin, userDataDirectory);
+});
+
+test('@nightly a stuck download history write cannot block quit indefinitely', async ({
+    electronApp,
+}) => {
+    await interceptCompletionWrite(electronApp, 'stall');
+    await startHistoryTest(electronApp);
+    await waitForHistoryWrite(electronApp);
+    const child = electronApp.process();
+    await electronApp.evaluate(({ app }) => {
+        setImmediate(() => app.quit());
+    });
+    await expect.poll(() => child.exitCode, { timeout: 10_000 }).toBe(0);
+});
+
+test('@nightly retries a failed completion save without another download', async ({
+    electronApp,
+    mockJellyfin,
+    userDataDirectory,
+}) => {
+    await interceptCompletionWrite(electronApp, 'fail');
+    const page = await startHistoryTest(electronApp);
+    await waitForHistoryWrite(electronApp);
+    await waitForTaskState(page, 'complete');
+    await electronApp.close();
+    await checkRestoredHistory(mockJellyfin, userDataDirectory);
+});
+
+test('@nightly retries only the history when storage becomes writable again', async ({
+    electronApp,
+    mockJellyfin,
+    userDataDirectory,
+}) => {
+    await interceptCompletionWrite(electronApp, 'unwritable');
+    const page = await startHistoryTest(electronApp);
+    await waitForTaskState(page, 'error');
+    const panel = await openDownloads(page);
+    await expect(
+        panel.getByText('Music saved, but download history could not be saved'),
+    ).toBeVisible();
+    expect(await resolveOfflineSong(page, 'song-1')).not.toBeNull();
+    await electronApp.evaluate(() => globalThis.restoreHistoryWrites());
+    mockJellyfin.setAvailable(false);
+    await panel.getByRole('button', { name: 'Retry' }).click();
+    await waitForTaskState(page, 'complete');
+    await expect(panel.getByText('complete', { exact: true })).toBeVisible();
+    mockJellyfin.setAvailable(true);
+    await electronApp.close();
+    await checkRestoredHistory(mockJellyfin, userDataDirectory);
+});
+
+test('@nightly a genuinely interrupted download stays retryable after restart', async ({
+    electronApp,
+    mockJellyfin,
+    userDataDirectory,
+}) => {
+    mockJellyfin.setAudioDelay(1000);
+    const page = await startHistoryTest(electronApp);
+    await expect.poll(async () => (await latestTask(page))?.bytesDownloaded).toBeGreaterThan(0);
+    await electronApp.close();
+    mockJellyfin.setAudioDelay(0);
+    const restarted = await launchKatiesAmp({ mockJellyfin, userDataDirectory });
+    try {
+        const reopened = await restarted.firstWindow();
+        const panel = await openDownloads(reopened);
+        await expect(panel.getByText('Download interrupted when KatiesAmp closed')).toBeVisible();
+        expect(await resolveOfflineSong(reopened, 'song-1')).toBeNull();
+        await panel.getByRole('button', { name: 'Retry' }).click();
+        await waitForTaskState(reopened, 'complete');
+        await expect(panel.getByText('complete', { exact: true })).toBeVisible();
+        expect(await resolveOfflineSong(reopened, 'song-1')).not.toBeNull();
+    } finally {
+        await restarted.close().catch(() => {});
     }
 });
 

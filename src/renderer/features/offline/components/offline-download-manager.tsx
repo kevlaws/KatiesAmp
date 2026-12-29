@@ -88,7 +88,9 @@ export const OfflineDownloadManager = () => {
     const retry = async (task: OfflineDownloadTask) => {
         setBusyTaskId(task.id);
         try {
-            if (task.itemType === 'album' && task.itemIds[0]) {
+            if (task.historySaveFailed) {
+                await window.api.offline.retryDownload({ taskId: task.id, tracks: [] });
+            } else if (task.itemType === 'album' && task.itemIds[0]) {
                 const response = await getAlbumSongsById({
                     forceRefresh: true,
                     id: [task.itemIds[0]],

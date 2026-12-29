@@ -78,6 +78,7 @@ export type OfflineDownloadTask = {
     createdAt: string;
     error: null | string;
     failedSongIds: string[];
+    historySaveFailed?: boolean;
     id: string;
     itemIds: string[];
     itemType: OfflineDownloadItemType;
