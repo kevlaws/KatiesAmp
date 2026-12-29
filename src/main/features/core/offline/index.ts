@@ -30,6 +30,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import { parseCompanionPairing } from './companion-transport';
@@ -77,7 +78,7 @@ const downloadTasks = new Map<string, OfflineDownloadTask>();
 const lastTaskEmit = new Map<string, number>();
 const trackDownloadLocks = new Map<string, Promise<void>>();
 let activeDownloadCount = 0;
-let downloadTaskUpdate = Promise.resolve();
+let downloadTaskUpdate: null | Promise<void> = null;
 const downloadWaiters: Array<() => void> = [];
 let tasksLoaded: null | Promise<void> = null;
 let manifestUpdate = Promise.resolve();
@@ -148,24 +149,62 @@ const readTextFileWithBackup = async (filePath: string) => {
 
 const getDownloadTasksPath = () => path.join(app.getPath('userData'), 'offline-jobs.json');
 
-const persistDownloadTasks = () => {
-    const operation = downloadTaskUpdate.then(async () => {
-        const tasks = [...downloadTasks.values()]
-            .filter((task) => !task.silent)
-            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-            .slice(0, 50);
-        const filePath = getDownloadTasksPath();
-        const temporaryPath = `${filePath}.tmp`;
-        await fs.mkdir(path.dirname(filePath), { recursive: true });
-        await fs.writeFile(temporaryPath, `${JSON.stringify(tasks, null, 2)}\n`, 'utf8');
-        await replaceFile(temporaryPath, filePath);
+const completedState = { error: null, historySaveFailed: false, state: 'complete' } as const;
+
+const writeDownloadTasks = async (completing?: OfflineDownloadTask) => {
+    const tasks = [...downloadTasks.values()]
+        .filter((task) => !task.silent)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 50)
+        .map((task) => (task === completing ? { ...task, ...completedState } : task));
+    const filePath = getDownloadTasksPath();
+    const temporaryPath = `${filePath}.tmp`;
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(temporaryPath, `${JSON.stringify(tasks, null, 2)}\n`, 'utf8');
+    await replaceFile(temporaryPath, filePath);
+};
+
+const persistDownloadTasks = (completing?: OfflineDownloadTask) => {
+    const operation = (downloadTaskUpdate ?? Promise.resolve()).then(async () => {
+        try {
+            await writeDownloadTasks(completing);
+        } catch (error) {
+            if (!completing) throw error;
+            // Retry only the history write. The audio and manifest are already saved.
+            await writeDownloadTasks(completing);
+        }
+        // Polling and subsequent queued writes must see completion in the same order.
+        if (completing) Object.assign(completing, completedState);
     });
     const handledOperation = operation.catch((error) => {
         log.warn('Failed to persist offline download history', error);
+        if (completing) {
+            completing.state = 'error';
+            completing.historySaveFailed = true;
+            completing.error = 'Music saved, but download history could not be saved';
+        }
     });
-    downloadTaskUpdate = trackWrite(handledOperation);
-    return handledOperation;
+    const queued = trackWrite(handledOperation).finally(() => {
+        if (downloadTaskUpdate === queued) downloadTaskUpdate = null;
+    });
+    downloadTaskUpdate = queued;
+    return queued;
 };
+
+// Only an approved quit reaches this point. Never wait for network downloads.
+let waitingToQuit = false;
+app.on('will-quit', async function flushHistory(event) {
+    if (!downloadTaskUpdate) return;
+    event.preventDefault();
+    if (waitingToQuit) return;
+    waitingToQuit = true;
+    const timeout = delay(3000, 'timeout', { ref: false });
+    if ((await Promise.race([downloadTaskUpdate, timeout])) === 'timeout') {
+        log.warn('Timed out saving download history on quit');
+    }
+    app.off('will-quit', flushHistory);
+    app.quit();
+});
 
 const ensureTasksLoaded = () => {
     tasksLoaded ??= (async () => {
@@ -205,7 +244,17 @@ const emitTask = (task: OfflineDownloadTask, force = false) => {
     for (const window of BrowserWindow.getAllWindows()) {
         window.webContents.send('offline-download-progress', task);
     }
-    if (force) void persistDownloadTasks();
+    if (force && !task.silent && task.state !== 'complete' && !task.historySaveFailed) {
+        void persistDownloadTasks();
+    }
+};
+
+const completeTask = async (task: OfflineDownloadTask) => {
+    task.bytesTotal = Math.max(task.bytesTotal, task.bytesDownloaded);
+    task.bytesDownloaded = task.bytesTotal;
+    if (task.silent) task.state = 'complete';
+    else await persistDownloadTasks(task);
+    emitTask(task, true);
 };
 
 const createTask = async (
@@ -882,7 +931,7 @@ const runDownloads = async (
             } finally {
                 job.controllers.delete(controller);
                 release();
-                emitTask(task, true);
+                if (task.completed < task.total) emitTask(task, true);
             }
         }
     };
@@ -895,9 +944,8 @@ const runDownloads = async (
     } else if (task.failedSongIds.length > 0) {
         task.state = 'error';
     } else {
-        task.bytesTotal = Math.max(task.bytesTotal, task.bytesDownloaded);
-        task.bytesDownloaded = task.bytesTotal;
-        task.state = 'complete';
+        // The caller finalises the task after committing any collection membership.
+        return entries;
     }
     emitTask(task, true);
     return entries;
@@ -910,6 +958,7 @@ const downloadBatch = async (request: OfflineBatchDownloadRequest): Promise<Offl
     const entries = await runDownloads(task, tracks, { manual: true });
     if (task.state === 'cancelled') throw new Error('Download cancelled');
     if (task.state === 'error') throw new Error(task.error || 'Download failed');
+    await completeTask(task);
     return entries;
 };
 
@@ -930,6 +979,10 @@ const retryDownload = async (request: OfflineRetryRequest): Promise<OfflineEntry
     await ensureTasksLoaded();
     const previous = downloadTasks.get(request.taskId);
     if (!previous) throw new Error('Download history item was not found');
+    if (previous.historySaveFailed) {
+        await completeTask(previous);
+        return [];
+    }
 
     const retryIds = new Set(
         previous.failedSongIds.length > 0
@@ -1253,7 +1306,7 @@ const syncCollection = async (
             return nextCollection;
         });
 
-        emitTask(task, true);
+        await completeTask(task);
         return {
             collection: syncedCollection,
             downloaded: downloadedEntries.length,
