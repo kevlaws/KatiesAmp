@@ -190,11 +190,16 @@ export async function fetchLocalLyrics(params: {
     return null;
 }
 
-export async function fetchRemoteLyricsAuto(song: QueueSong): Promise<FullLyricsMetadata | null> {
+export async function fetchRemoteLyricsAuto(
+    song: QueueSong,
+    signal: AbortSignal,
+): Promise<FullLyricsMetadata | null> {
     const { fetch } = useSettingsStore.getState().lyrics;
     if (!fetch) return null;
-    const remoteLyricsResult: InternetProviderLyricResponse | null =
-        await lyricsIpc?.getRemoteLyricsBySong(song);
+    const remoteLyricsResult: InternetProviderLyricResponse | null = await requestLyrics(
+        signal,
+        (api, id) => api.getRemoteLyricsBySong(song, id),
+    );
 
     if (remoteLyricsResult) {
         return {
@@ -206,12 +211,17 @@ export async function fetchRemoteLyricsAuto(song: QueueSong): Promise<FullLyrics
     return null;
 }
 
-export async function fetchRemoteLyricsById(params: {
-    remoteSongId: string;
-    remoteSource: LyricSource;
-    song?: QueueSong | Song;
-}): Promise<LyricsResponse | null> {
-    const result = await lyricsIpc?.getRemoteLyricsByRemoteId(params as LyricGetQuery);
+export async function fetchRemoteLyricsById(
+    params: {
+        remoteSongId: string;
+        remoteSource: LyricSource;
+        song?: QueueSong | Song;
+    },
+    signal: AbortSignal,
+): Promise<LyricsResponse | null> {
+    const result = await requestLyrics(signal, (api, id) =>
+        api.getRemoteLyricsByRemoteId(params as LyricGetQuery, id),
+    );
     if (result) return formatLyrics(result);
     return null;
 }
@@ -244,6 +254,22 @@ export function hasLocalLyrics(local: FullLyricsMetadata | null | StructuredLyri
     );
 }
 
+async function requestLyrics<T>(
+    signal: AbortSignal,
+    invoke: (api: NonNullable<typeof lyricsIpc>, id: string) => Promise<T>,
+): Promise<null | T> {
+    if (!lyricsIpc || signal.aborted) return null;
+    const id = crypto.randomUUID();
+    const cancel = () => lyricsIpc.cancelRequest(id);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+        const result = await invoke(lyricsIpc, id);
+        return signal.aborted ? null : result;
+    } finally {
+        signal.removeEventListener('abort', cancel);
+    }
+}
+
 const emptyResult = (): LyricsQueryResult => ({
     local: null,
     overrideData: null,
@@ -260,11 +286,13 @@ export const lyricsQueries = {
     search: (args: Omit<QueryHookArgs<LyricSearchQuery>, 'serverId'>) => {
         return queryOptions({
             gcTime: 1000 * 60 * 1,
-            queryFn: () => {
-                if (lyricsIpc) {
-                    return lyricsIpc.searchRemoteLyrics(args.query);
-                }
-                return {} as Record<LyricSource, InternetProviderLyricSearchResponse[]>;
+            queryFn: async ({ signal }) => {
+                const results = await requestLyrics(signal, (api, id) =>
+                    api.searchRemoteLyrics(args.query, id),
+                );
+                return (
+                    results ?? ({} as Record<LyricSource, InternetProviderLyricSearchResponse[]>)
+                );
             },
             queryKey: queryKeys.songs.lyricsSearch(args.query),
             staleTime: 1000 * 60 * 1,
@@ -287,14 +315,17 @@ export const lyricsQueries = {
                 const remoteAutoPromise =
                     suppressRemoteAuto || !useSettingsStore.getState().lyrics.fetch
                         ? null
-                        : fetchRemoteLyricsAuto(song);
+                        : fetchRemoteLyricsAuto(song, signal);
 
                 const overrideDataPromise = overrideSelection
-                    ? fetchRemoteLyricsById({
-                          remoteSongId: overrideSelection.id,
-                          remoteSource: overrideSelection.source as LyricSource,
-                          song,
-                      })
+                    ? fetchRemoteLyricsById(
+                          {
+                              remoteSongId: overrideSelection.id,
+                              remoteSource: overrideSelection.source as LyricSource,
+                              song,
+                          },
+                          signal,
+                      )
                     : null;
 
                 const localPromise = fetchLocalLyrics({ serverId: args.serverId, signal, song });
@@ -375,14 +406,17 @@ export const lyricsQueries = {
     songLyricsByRemoteId: (args: QueryHookArgs<Partial<LyricGetQuery>>) => {
         return queryOptions({
             gcTime: Infinity,
-            queryFn: async () => {
+            queryFn: async ({ signal }) => {
                 const q = args.query;
                 if (!q?.remoteSongId || !q?.remoteSource) return null;
-                return fetchRemoteLyricsById({
-                    remoteSongId: q.remoteSongId,
-                    remoteSource: q.remoteSource as LyricSource,
-                    song: q.song as QueueSong | Song | undefined,
-                });
+                return fetchRemoteLyricsById(
+                    {
+                        remoteSongId: q.remoteSongId,
+                        remoteSource: q.remoteSource as LyricSource,
+                        song: q.song as QueueSong | Song | undefined,
+                    },
+                    signal,
+                );
             },
             queryKey: queryKeys.songs.lyricsByRemoteId(args.query),
             staleTime: Infinity,

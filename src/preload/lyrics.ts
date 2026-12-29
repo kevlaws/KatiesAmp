@@ -9,20 +9,21 @@ import {
 
 import { QueueSong } from '/@/shared/types/domain-types';
 
-const getRemoteLyricsBySong = (song: QueueSong) => {
-    const result = ipcRenderer.invoke('lyric-by-song', song);
+const getRemoteLyricsBySong = (song: QueueSong, requestId: string) => {
+    const result = ipcRenderer.invoke('lyric-by-song', song, requestId);
     return result;
 };
 
 const searchRemoteLyrics = (
     params: LyricSearchQuery,
+    requestId: string,
 ): Promise<Record<LyricSource, InternetProviderLyricSearchResponse[]>> => {
-    const result = ipcRenderer.invoke('lyric-search', params);
+    const result = ipcRenderer.invoke('lyric-search', params, requestId);
     return result;
 };
 
-const getRemoteLyricsByRemoteId = (id: LyricGetQuery) => {
-    const result = ipcRenderer.invoke('lyric-by-remote-id', id);
+const getRemoteLyricsByRemoteId = (id: LyricGetQuery, requestId: string) => {
+    const result = ipcRenderer.invoke('lyric-by-remote-id', id, requestId);
     return result;
 };
 
@@ -47,6 +48,7 @@ const convertRomajiTokens = (text: string) => {
 };
 
 export const lyrics = {
+    cancelRequest: (requestId: string) => ipcRenderer.send('lyric-cancel', requestId),
     convertFurigana,
     convertFuriganaFragment,
     convertRomaji,
