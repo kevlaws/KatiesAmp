@@ -302,6 +302,7 @@ export type WebAudio = {
         levelerMakeup: GainNode;
         limiter: DynamicsCompressorNode;
         outputAnalyser: AnalyserNode;
+        peakLimiter: AudioWorkletNode | WaveShaperNode;
         preampGain: GainNode;
         venueOutputGain: GainNode;
     };

@@ -73,8 +73,8 @@ test('@full opens the compact signal path pop-out and reports only known playbac
     const limiterStage = signalPath
         .getByText('Final peak protection', { exact: true })
         .locator('..');
-    await expect(limiterStage).toContainText('Enabled · -1.0 dB compressor target');
-    await expect(limiterStage).toContainText('not a mathematical brick-wall limiter');
+    await expect(limiterStage).toContainText('Enabled · -1.0 dB sample ceiling');
+    await expect(limiterStage).toContainText('Stereo brick-wall limiter active');
 
     const resamplerStage = signalPath.getByText('Resampler', { exact: true }).locator('..');
     await expect(resamplerStage).toContainText('Unavailable');
@@ -120,6 +120,7 @@ test('@full reports the loaded offline copy and updates when playback falls back
     const sourceStage = signalPath.getByText('Source', { exact: true }).locator('..');
     await expect(signalPath).toContainText('Automation Track 1');
     await expect(sourceStage.getByText('Offline copy', { exact: true })).toBeVisible();
+    await expect(signalPath).toContainText('Stereo brick-wall limiter active');
     await expect(sourceStage).not.toContainText('Offline copy available');
     const levellingStage = signalPath.getByText('Volume levelling', { exact: true }).locator('..');
     await expect(levellingStage).toContainText('Natural · +0.5 dB');
@@ -136,6 +137,7 @@ test('@full reports the loaded offline copy and updates when playback falls back
     });
 
     await expect(sourceStage.getByText('Server stream', { exact: true })).toBeVisible();
+    await expect(signalPath).toContainText('Stereo brick-wall limiter active');
     await expect(sourceStage).toContainText('Offline copy available');
     await expect(levellingStage).toContainText('Natural · +0.0 dB');
     await expect(signalPath).toContainText('Automation Track 1');

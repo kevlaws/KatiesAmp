@@ -276,13 +276,13 @@ const SignalPathPanelContent = () => {
               : null;
     const runtimeLimiterEnabled =
         playbackType === PlayerType.WEB
-            ? Boolean(webAudio?.dsp && limiterEnabled)
+            ? Boolean(webAudio?.dsp?.peakLimiter)
             : Boolean(currentMpvTelemetry?.audioFilters.includes('alimiter='));
     const limiterValue = !dspRuntimeAvailable
         ? 'Unavailable'
         : runtimeLimiterEnabled
           ? playbackType === PlayerType.WEB
-              ? `Enabled · ${formatDecibels(OUTPUT_LIMITER.threshold)} compressor target`
+              ? `Enabled · ${formatDecibels(OUTPUT_LIMITER.threshold)} sample ceiling`
               : `Enabled · ${formatDecibels(OUTPUT_LIMITER.threshold)} limiter ceiling`
           : 'Bypassed';
     const limiterDetail = !dspRuntimeAvailable
@@ -290,9 +290,11 @@ const SignalPathPanelContent = () => {
         : !runtimeLimiterEnabled
           ? 'Final peak protection is not active.'
           : playbackType === PlayerType.WEB
-            ? limiterReduction === null
-                ? 'Fast 20:1 browser peak protection is active; brief transients can exceed its target.'
-                : `${Math.abs(limiterReduction).toFixed(1)} dB reduction at this instant. Fast browser compression is not a mathematical brick-wall limiter.`
+            ? webAudio?.dsp?.peakLimiter instanceof WaveShaperNode
+                ? 'Fallback peak clamp active.'
+                : limiterReduction === null
+                  ? 'Stereo brick-wall limiter active.'
+                  : `Stereo brick-wall limiter active. The compressor is reducing the signal by ${Math.abs(limiterReduction).toFixed(1)} dB.`
             : limiterReduction === null
               ? 'MPV final limiting is active; live reduction is unavailable.'
               : `${Math.abs(limiterReduction).toFixed(1)} dB reduction at this instant.`;
