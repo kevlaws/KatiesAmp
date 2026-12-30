@@ -104,11 +104,10 @@ test('MPV applies the selected venue boost before final peak protection', () => 
     assert.ok(filters.indexOf('volume=6dB') < filters.indexOf('alimiter='));
 });
 
-test('Web final stage is fast peak protection, not a brick-wall guarantee', () => {
+test('Web compression ahead of the final sample ceiling retains its fast attack', () => {
     assert.equal(OUTPUT_LIMITER.threshold, -1);
     assert.equal(OUTPUT_LIMITER.ratio, 20);
     assert.equal(OUTPUT_LIMITER.attack, 3);
-    assert.notEqual(OUTPUT_LIMITER.ratio, Number.POSITIVE_INFINITY);
 });
 
 test('ReplayGain telemetry reports the applied source, dB adjustment, and peak limiting', () => {

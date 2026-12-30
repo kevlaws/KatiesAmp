@@ -2,6 +2,7 @@ import { expect, getSongCell, login, navigateTo, test } from '../fixtures/katies
 
 const DEFAULT_VENUE_OUTPUT_MULTIPLIER = 10 ** (3 / 20);
 const ONE_DECIBEL_RATIO = 10 ** (1 / 20);
+const SAMPLE_CEILING = 10 ** (-1 / 20);
 
 const waitForActiveAudio = async (page, expectedTitle) => {
     await expect(
@@ -52,7 +53,6 @@ const measureOutput = (page, sampleCount = 16) =>
         const analyser = automation.dsp.outputAnalyser;
         const samples = new Float32Array(analyser.fftSize);
         let peak = 0;
-        let minimumLimiterReduction = 0;
         let sumOfSquares = 0;
         let values = 0;
         for (let sample = 0; sample < count; sample += 1) {
@@ -62,16 +62,10 @@ const measureOutput = (page, sampleCount = 16) =>
                 sumOfSquares += value * value;
                 values += 1;
             }
-            minimumLimiterReduction = Math.min(
-                minimumLimiterReduction,
-                automation.dsp.limiter.reduction,
-            );
             await new Promise((resolve) => setTimeout(resolve, 25));
         }
 
         return {
-            limiterReduction: automation.dsp.limiter.reduction,
-            minimumLimiterReduction,
             peak,
             rms: Math.sqrt(sumOfSquares / values),
         };
@@ -266,10 +260,8 @@ test('@full measures levelling, limiting, and crossfade through the live Web Aud
     expect(normalizedOutputRatio).toBeGreaterThanOrEqual(1 / ONE_DECIBEL_RATIO);
     expect(normalizedOutputRatio).toBeLessThanOrEqual(ONE_DECIBEL_RATIO);
 
+    // Let the player own the gains throughout this real queue transition.
     await page.evaluate(() => {
-        const automation = window.__katiesAmpAudioAutomation;
-        if (!automation) throw new Error('KatiesAmp Web Audio automation probe is unavailable');
-        for (const gain of automation.gains) gain.gain.value = 40;
         const active = [...document.querySelectorAll('audio')].find((audio) => !audio.paused);
         if (!active || !Number.isFinite(active.duration)) {
             throw new Error('No active audio element is available for the crossfade probe');
@@ -287,10 +279,152 @@ test('@full measures levelling, limiting, and crossfade through the live Web Aud
         .toBeGreaterThan(1);
     const crossfade = await measureOutput(page, 24);
 
-    // Venue boost is upstream of the final peak-protection compressor. The
-    // browser compressor is not a brick-wall limiter, so allow its documented
-    // transient overshoot while proving the +3 dB boost cannot pass through
-    // unprotected during an overlapping crossfade.
-    expect(crossfade.peak).toBeLessThanOrEqual(ONE_DECIBEL_RATIO);
-    expect(crossfade.minimumLimiterReduction).toBeLessThan(-0.1);
+    expect(crossfade.rms).toBeGreaterThan(0.005);
+    for (const output of [quietTrack, loudTrack, crossfade]) {
+        expect(output.peak).toBeLessThanOrEqual(SAMPLE_CEILING);
+    }
+});
+
+// Schedule repeatable stereo transients in the actual player slots. Capture the
+// entire burst on each channel so a mono downmix or a late poll cannot hide a peak.
+const measureBurst = (page, slots, multiplier = 1) =>
+    page.evaluate(
+        async ({ multiplier, slots }) => {
+            const { context, dsp, gains } = window.__katiesAmpAudioAutomation;
+            await context.resume();
+            const splitter = context.createChannelSplitter(2);
+            dsp.outputAnalyser.connect(splitter);
+            const meters = [0, 1].map((channel) => {
+                const meter = context.createAnalyser();
+                meter.fftSize = 32768;
+                splitter.connect(meter, channel);
+                return meter;
+            });
+            const before = context.createAnalyser();
+            before.fftSize = 32768;
+            dsp.limiter.connect(before);
+            const rate = context.sampleRate;
+            const length = Math.floor(rate * 0.2);
+            const sources = gains.slice(0, slots).map((gain, index) => {
+                const source = context.createBufferSource();
+                const buffer = context.createBuffer(2, length, rate);
+                const left = buffer.getChannelData(0);
+                const right = buffer.getChannelData(1);
+                for (let i = 0; i < length; i++) {
+                    const angle = ((i / length) * Math.PI) / 2;
+                    const fade = slots === 1 ? 1 : index === 0 ? Math.cos(angle) : Math.sin(angle);
+                    // Short attacks every 50 ms over a much quieter sustained tone.
+                    const age = (i / rate) % 0.05;
+                    const envelope = 0.12 + 0.77 * Math.exp(-age / 0.004);
+                    const sample =
+                        multiplier * fade * envelope * Math.cos((2 * Math.PI * 440 * i) / rate);
+                    left[i] = i < length / 2 ? sample : sample * 0.25;
+                    right[i] = i < length / 2 ? sample * 0.25 : sample;
+                }
+                source.buffer = buffer;
+                source.connect(gain);
+                return source;
+            });
+            const start = context.currentTime + 0.04;
+            for (const source of sources) source.start(start);
+            let reduction = 0;
+            while (context.currentTime < start + 0.26) {
+                reduction = Math.min(reduction, dsp.limiter.reduction);
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            const samples = new Float32Array(before.fftSize);
+            const peak = (meter) => {
+                meter.getFloatTimeDomainData(samples);
+                return samples.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
+            };
+            const peaks = meters.map(peak);
+            const input = peak(before);
+            if ((context.currentTime - start) * rate > samples.length)
+                throw new Error('Incomplete capture');
+            for (const source of sources) source.disconnect();
+            dsp.outputAnalyser.disconnect(splitter);
+            splitter.disconnect();
+            dsp.limiter.disconnect(before);
+            return {
+                input,
+                peaks,
+                reduction,
+                worklet: dsp.peakLimiter instanceof AudioWorkletNode,
+            };
+        },
+        { multiplier, slots },
+    );
+
+test('@full limits solo and overlapping stereo peaks at every venue boost and levelling profile', async ({
+    electronApp,
+    page,
+}) => {
+    await electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true),
+    );
+    await login(page);
+    await page.locator('.media-player').getByRole('button', { name: 'Settings' }).click();
+    for (const [profile, ratio] of [
+        ['Natural', 1],
+        ['Tavern', 1.5],
+    ]) {
+        if (profile === 'Tavern') {
+            await page.getByRole('combobox', { name: 'Volume levelling profile' }).click();
+            await page.getByRole('option', { exact: true, name: profile }).click();
+        }
+        for (const boost of [3, 6, 12]) {
+            const control = page.getByRole('combobox', { name: 'Venue output boost' });
+            const label = boost === 3 ? '+3 dB (default)' : `+${boost} dB`;
+            if ((await control.inputValue()) !== label) {
+                await control.click();
+                await page.getByRole('option', { exact: true, name: label }).click();
+            }
+            await expect
+                .poll(() =>
+                    page.evaluate(() => {
+                        const { dsp } = window.__katiesAmpAudioAutomation;
+                        return [dsp.leveler.ratio.value, dsp.venueOutputGain.gain.value];
+                    }),
+                )
+                .toEqual([ratio, Math.fround(10 ** (boost / 20))]);
+            for (const slots of [1, 2]) {
+                const burst = await measureBurst(page, slots);
+                expect(burst.worklet).toBe(true);
+                for (const peak of burst.peaks) {
+                    expect(peak).toBeGreaterThan(0.1);
+                    expect(peak, `${profile} +${boost} dB, ${slots} slots`).toBeLessThanOrEqual(
+                        SAMPLE_CEILING,
+                    );
+                }
+            }
+        }
+    }
+});
+
+test('@full catches a forced 40x overload even if the peak processor fails', async ({
+    electronApp,
+    page,
+}) => {
+    await electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true),
+    );
+    await login(page);
+    await page.waitForFunction(() => Boolean(window.__katiesAmpAudioAutomation?.dsp?.peakLimiter));
+    for (const worklet of [true, false]) {
+        if (!worklet) {
+            await page.evaluate(() =>
+                window.__katiesAmpAudioAutomation.dsp.peakLimiter.dispatchEvent(
+                    new Event('processorerror'),
+                ),
+            );
+        }
+        const burst = await measureBurst(page, 2, 40);
+        expect(burst.worklet).toBe(worklet);
+        expect(burst.reduction).toBeLessThan(-0.1);
+        expect(burst.input).toBeGreaterThan(SAMPLE_CEILING);
+        for (const peak of burst.peaks) {
+            expect(peak).toBeGreaterThan(0.8);
+            expect(peak).toBeLessThanOrEqual(SAMPLE_CEILING);
+        }
+    }
 });

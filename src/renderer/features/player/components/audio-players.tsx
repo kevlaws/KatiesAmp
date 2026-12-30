@@ -15,6 +15,10 @@ import {
     supportsAudioSinkSelection,
 } from '/@/renderer/features/player/audio-player/utils/audio-output';
 import {
+    createPeakClamp,
+    createPeakLimiter,
+} from '/@/renderer/features/player/audio-player/utils/peak-limiter';
+import {
     configureCompressorNode,
     decibelsToLinear,
     getVolumeLevelerParameters,
@@ -346,34 +350,54 @@ const AudioPlayersContent = ({
         levelerNode.connect(levelerMakeup);
         levelerMakeup.connect(venueOutputGain);
         venueOutputGain.connect(limiterNode);
-        limiterNode.connect(outputAnalyser);
         outputAnalyser.connect(context.destination);
 
-        const nextWebAudio = {
-            context,
-            dsp: {
-                compressor: compressorNode,
-                compressorMakeup,
-                eqFilters,
-                leveler: levelerNode,
-                levelerMakeup,
-                limiter: limiterNode,
-                outputAnalyser,
-                preampGain,
-                venueOutputGain,
-            },
-            gains,
-        };
-        setWebAudio?.(nextWebAudio);
-
         const automationWindow = window as typeof window & {
-            __katiesAmpAudioAutomation?: typeof nextWebAudio;
+            __katiesAmpAudioAutomation?: WebAudio;
         };
-        if (window.api.utils.automation) {
-            automationWindow.__katiesAmpAudioAutomation = nextWebAudio;
-        }
+        let disposed = false;
+        const connectOutput = (peakLimiter: AudioWorkletNode | WaveShaperNode) => {
+            limiterNode.connect(peakLimiter).connect(outputAnalyser);
+            const nextWebAudio = {
+                context,
+                dsp: {
+                    compressor: compressorNode,
+                    compressorMakeup,
+                    eqFilters,
+                    leveler: levelerNode,
+                    levelerMakeup,
+                    limiter: limiterNode,
+                    outputAnalyser,
+                    peakLimiter,
+                    preampGain,
+                    venueOutputGain,
+                },
+                gains,
+            };
+            setWebAudio?.(nextWebAudio);
+            if (window.api.utils.automation) {
+                automationWindow.__katiesAmpAudioAutomation = nextWebAudio;
+            }
+        };
+        void createPeakLimiter(context).then((node) => {
+            if (disposed || !node) return;
+            if ('onprocessorerror' in node) {
+                node.addEventListener(
+                    'processorerror',
+                    () => {
+                        if (disposed) return;
+                        limiterNode.disconnect(node);
+                        node.disconnect();
+                        connectOutput(createPeakClamp(context, 'Audio processor stopped'));
+                    },
+                    { once: true },
+                );
+            }
+            connectOutput(node);
+        });
 
         return () => {
+            disposed = true;
             delete automationWindow.__katiesAmpAudioAutomation;
             void context.close().catch(() => {});
             setWebAudio?.(undefined);
@@ -589,6 +613,9 @@ const AudioPlayersContent = ({
     }
 
     if (playbackType === PlayerType.WEB) {
+        // A media element created before the graph is ready could start on the raw device.
+        if (webAudio && 'AudioContext' in window && !audioContext) return null;
+
         if (isRadioActive) {
             return <RadioWebPlayer />;
         }
